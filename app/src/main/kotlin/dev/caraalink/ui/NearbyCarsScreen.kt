@@ -160,31 +160,30 @@ fun NearbyCarsScreen(onBack: () -> Unit, onConnecting: () -> Unit) {
 /** One nearby device as a dashboard tile; the remembered car glows. */
 @Composable
 private fun NearbyRow(device: NearbyDevice, note: String, glow: Boolean, enabled: Boolean, onClick: () -> Unit) {
-    val shape = RoundedCornerShape(16.dp)
+    val shape = RoundedCornerShape(if (glow) 32.dp else 24.dp)
     Row(
         Modifier
             .fillMaxWidth()
             .padding(vertical = 5.dp)
             .clip(shape)
-            .background(Dash.Tile)
-            .border(1.dp, if (glow) Dash.Teal.copy(alpha = 0.8f) else Dash.TileBorder, shape)
+            .background(if (glow) Dash.GlowTeal else Dash.Tile)
             .clickable(enabled = enabled, onClick = onClick)
             .padding(12.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Box(
-            Modifier.size(42.dp).background(if (device.isCar) Dash.GlowTeal else Dash.Track, RoundedCornerShape(12.dp)),
+            Modifier.size(48.dp).background(if (device.isCar) Dash.Teal else Dash.Track, RoundedCornerShape(16.dp)),
             contentAlignment = Alignment.Center,
         ) {
             Icon(
                 painterResource(if (device.isCar) R.drawable.ic_car else R.drawable.ic_devices),
                 contentDescription = null,
-                tint = if (device.isCar) Dash.Teal else Dash.Muted,
+                tint = if (device.isCar) Dash.OnAccent else Dash.Muted,
             )
         }
         Spacer(Modifier.width(12.dp))
         Column {
-            Text(device.name, color = Dash.Text, fontSize = 15.sp, fontWeight = FontWeight.Bold)
+            Text(device.name, color = if (glow) Dash.OnGlowTeal else Dash.Text, fontSize = 16.sp, fontWeight = FontWeight.Bold)
             Text(note, color = Dash.Muted, fontSize = 12.sp)
         }
     }

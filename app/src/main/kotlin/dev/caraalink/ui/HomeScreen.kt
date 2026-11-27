@@ -99,11 +99,10 @@ private fun rememberConnection(): ConnectionSnapshot {
 fun BrandBar(modifier: Modifier = Modifier) {
     Column(modifier.padding(horizontal = 24.dp, vertical = 18.dp)) {
         Text(
-            stringResource(R.string.app_name).uppercase(),
-            color = Dash.Teal,
-            fontSize = 13.sp,
+            stringResource(R.string.app_name),
+            color = Dash.Text,
+            fontSize = 32.sp,
             fontWeight = FontWeight.ExtraBold,
-            letterSpacing = 1.5.sp,
         )
         Byline()
     }
@@ -270,15 +269,14 @@ private fun SuggestionTile(name: String, onClick: () -> Unit) {
     Row(
         Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(16.dp))
-            .background(Dash.Tile)
-            .border(1.dp, Dash.Teal.copy(alpha = 0.6f), RoundedCornerShape(16.dp))
+            .clip(RoundedCornerShape(28.dp))
+            .background(Dash.GlowTeal)
             .clickable(onClick = onClick)
             .padding(14.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Icon(painterResource(R.drawable.ic_car), contentDescription = null, tint = Dash.Teal)
+        Icon(painterResource(R.drawable.ic_car), contentDescription = null, tint = Dash.OnGlowTeal)
         Spacer(Modifier.width(12.dp))
-        Text(stringResource(R.string.home_found_nearby, name), color = Dash.Text, style = MaterialTheme.typography.bodyLarge)
+        Text(stringResource(R.string.home_found_nearby, name), color = Dash.OnGlowTeal, style = MaterialTheme.typography.bodyLarge)
     }
 }
