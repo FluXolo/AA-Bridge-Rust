@@ -154,14 +154,20 @@ object AppSettings {
      * Custom resolution still wins outright when it's set.
      */
     fun videoDownscale720p(context: Context): Boolean =
-        prefs(context).getBoolean("video_downscale_720p", true)
+        prefs(context).getBoolean("video_downscale_720p", false)
 
     /** Moves every install once onto 720p at 30 fps, which tested much faster than 1080p at 60. */
     fun applyFastVideoDefaults(context: Context) {
         val p = prefs(context)
-        if (p.getBoolean("fast_video_defaults", false)) return
-        p.edit().putBoolean("video_downscale_720p", true).putString("video_frame_rate", "30")
-            .putBoolean("fast_video_defaults", true).apply()
+        if (!p.getBoolean("fast_video_defaults", false)) {
+            p.edit().putBoolean("video_downscale_720p", true).putString("video_frame_rate", "30")
+                .putBoolean("fast_video_defaults", true).apply()
+        }
+        // Then once onto 1080p: on a 1760x720 QDLink Emgrand, 720p's 1280x523 content area was
+        // stretched up to the car's screen and looked soft; 1080p's 1920x785 is scaled down instead.
+        if (!p.getBoolean("hq_video_defaults", false)) {
+            p.edit().putBoolean("video_downscale_720p", false).putBoolean("hq_video_defaults", true).apply()
+        }
     }
 
     /**
