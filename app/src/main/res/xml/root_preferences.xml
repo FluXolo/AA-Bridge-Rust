@@ -107,17 +107,6 @@
             android:defaultValue="auto" />
     </PreferenceCategory>
 
-    <PreferenceCategory android:title="Updates">
-        <SwitchPreferenceCompat
-            android:key="update_auto_check"
-            android:title="Check automatically"
-            android:summary="Check once per app launch; only notifies when something newer actually exists"
-            android:defaultValue="true" />
-        <Preference
-            android:key="check_for_updates_now"
-            android:title="Check for updates now" />
-    </PreferenceCategory>
-
     <PreferenceCategory android:title="Debug">
         <SwitchPreferenceCompat
             android:key="debug_verbose_logging"

@@ -27,7 +27,6 @@
     <!-- Installing the downloaded update APK ourselves (instead of just
          opening the release page and making the user do it) needs this on
          API 26+, same as any app distributed outside the Play Store. -->
-    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
 
     <!-- Package visibility (API 30+): needed to launch Android Auto for the
          one-click head-unit-server start. -->
