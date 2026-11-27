@@ -240,6 +240,10 @@ class QdTransport(
     private var bitRate = 0
     private var interval = 0
     private var configured = false
+    /** When a 5A5A car sent VIDEO_ARGS; 0 until then. */
+    @Volatile private var videoArgsAt = 0L
+    /** The video stream is open, on the car's PlayStatus or our own fallback. */
+    @Volatile private var streaming = false
     /** The car speaks the old `!BIN` format; QDLink then drops its JSON heartbeat. */
     @Volatile private var bin = false
     /** The car's screen capture request: QDLink sends it back, amended, as every video header. */
@@ -347,6 +351,13 @@ class QdTransport(
                     silent = false
                     logger.log("QD: the car is sending again")
                 }
+                // A fresh 2027 Emgrand sends no VIDEO_CTRL after VIDEO_ARGS: it waits for video and drops
+                // the link ~20 s later. It sent PlayStatus 1 only when reopened right after a failed session.
+                val argsAt = videoArgsAt
+                if (!bin && !streaming && argsAt > 0 && System.currentTimeMillis() - argsAt >= PLAY_WAIT_MS) {
+                    logger.log("QD: no VIDEO_CTRL ${PLAY_WAIT_MS / 1000}s after VIDEO_ARGS, starting video anyway")
+                    openStream()
+                }
                 if (tick % 10 == 0) logger.log("QD stats: reads=$reads videoFrames=$framesSent videoBytes=$videoBytes backlog=${backlog.get()}")
                 watchdog(System.currentTimeMillis(), startedAt, lastReadAt, reads > 0, carInfo, writeSince)?.let {
                     stop(it)
@@ -400,15 +411,21 @@ class QdTransport(
                 sendCmd("SPEECH_ARGS", JSONObject().put("EncodingType", 1).put("SampleRate", 16000)
                     .put("ChannelConfig", 1).put("AudioFormat", 16))
                 configure()
+                videoArgsAt = System.currentTimeMillis()
             }
             "VIDEO_CTRL" -> if (para.optInt("PlayStatus") == 1) {
                 if (!configured) configure()
-                host.onDataStreamOpen(video)
+                openStream()
             }
             "KEY_FRAME_REQ" -> host.onStartVideo()
             "LAND_MODE_REQ" -> sendCmd("LAND_MODE_RSP", JSONObject().put("Orientation", para.optInt("Orientation"))
                 .put("Authority", 1).put("StatusArg", 0))
         }
+    }
+
+    private fun openStream() {
+        streaming = true
+        host.onDataStreamOpen(video)
     }
 
     /** An old-format car: Version, capture support, the capture request and PlayStatus lead to video. */
@@ -697,6 +714,8 @@ class QdTransport(
         private const val WHITELIST_ON = """{"AppID":"Mirror","FunctionID":"WhitelistAppOn","Para":{"WhitelistAppOn":1}}"""
 
         private const val CONSENT_MS = 2_500L
+        /** How long a 5A5A car gets to send VIDEO_CTRL before we start video ourselves. */
+        private const val PLAY_WAIT_MS = 2_000L
         private const val APP_STATUS_RESENDS = 3
         private const val APP_STATUS_GAP_MS = 2_500L
         // Timings from Shams-eldin's Emgrand Auto, tuned on QDLink cars.
