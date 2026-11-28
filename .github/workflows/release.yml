@@ -1,0 +1,46 @@
+name: Release
+# Pushing a tag like v1.4.0 builds the APK and publishes it as a GitHub release,
+# with .github/RELEASE_NOTES.md from the tagged commit as the description.
+run-name: Release ${{ github.ref_name }}
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Accept Android SDK licenses
+        run: |
+          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses >/dev/null || true
+
+      - name: Install required SDK platform/build-tools
+        run: |
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-34" "build-tools;34.0.0"
+
+      - name: Build APK and run unit tests
+        run: |
+          chmod +x gradlew
+          ./gradlew assembleDebug testDebugUnitTest --no-daemon
+
+      - name: Name the APK after the release
+        run: cp app/build/outputs/apk/debug/app-debug.apk "AA-Bridge-${{ github.ref_name }}.apk"
+
+      - name: Publish the release
+        uses: softprops/action-gh-release@v2
+        with:
+          name: AA Bridge ${{ github.ref_name }}
+          body_path: .github/RELEASE_NOTES.md
+          files: AA-Bridge-${{ github.ref_name }}.apk
