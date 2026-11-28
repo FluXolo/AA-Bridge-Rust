@@ -31,6 +31,10 @@ class CarStatusPresentation(
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        if (screen == CarScreen.STARTING) {
+            setContentView(splash())
+            return
+        }
         val column = LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER
@@ -64,6 +68,22 @@ class CarStatusPresentation(
             setBackgroundColor(BACKGROUND)
             addView(column, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
         })
+    }
+
+    /** What the car shows until Android Auto's picture arrives: TRABIZA 67, big, heavy and white on black. */
+    private fun splash() = FrameLayout(context).apply {
+        setBackgroundColor(Color.BLACK)
+        addView(TextView(context).apply {
+            text = SPLASH
+            setTextColor(Color.WHITE)
+            typeface = Typeface.create(Typeface.DEFAULT, 900, false)
+            gravity = Gravity.CENTER
+            maxLines = 1
+            letterSpacing = 0.04f
+            // As large as the screen allows, so a narrow or portrait car still gets it on one line.
+            setAutoSizeTextTypeUniformWithConfiguration(24, 160, 2, TypedValue.COMPLEX_UNIT_SP)
+            setPadding(dp(48), dp(32), dp(48), dp(32))
+        }, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
     }
 
     private fun text(res: Int, size: Float, color: Int, bold: Boolean = false) = TextView(context).apply {
@@ -122,6 +142,7 @@ class CarStatusPresentation(
     ).toInt()
 
     private companion object {
+        const val SPLASH = "TRABIZA 67"
         // The phone's O21 dashboard palette (ui/theme/Theme.kt Dash).
         val BACKGROUND = Color.parseColor("#0A0E12")
         val SURFACE = Color.parseColor("#121A20")
