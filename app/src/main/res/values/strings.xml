@@ -118,4 +118,11 @@
     <string name="support_in_egypt" translatable="false">في مصر؟</string>
     <string name="car_support_line" translatable="false">ادعمه بتمن فنجان قهوة، مثلاً 50 أو 100 جنيه</string>
     <string name="car_support_open_aa" translatable="false">افتح Android Auto</string>
+    <string name="shizuku_autostart">Start head unit server automatically</string>
+    <string name="shizuku_status_off">Off. Uses Shizuku to start Android Auto\'s head unit server when you plug into the car, and stop it when you unplug.</string>
+    <string name="shizuku_status_no_aa">Android Auto\'s head unit server wasn\'t found on this phone.</string>
+    <string name="shizuku_status_not_running">Shizuku isn\'t running. Open the Shizuku app and start it.</string>
+    <string name="shizuku_status_too_old">Your Shizuku is too old. Update it from its official source.</string>
+    <string name="shizuku_status_needs_permission">Waiting for Shizuku permission. Tap to ask again.</string>
+    <string name="shizuku_status_ready">Ready. The server starts when you plug in and stops 10 seconds after you unplug.</string>
 </resources>

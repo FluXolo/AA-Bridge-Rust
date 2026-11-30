@@ -98,6 +98,10 @@ object AppSettings {
     fun audioStereo(context: Context): Boolean =
         prefs(context).getBoolean("audio_stereo", true)
 
+    /** Start/stop Android Auto's head unit server by itself (HeadUnitAutoStart). Off until the driver turns it on. */
+    fun shizukuAutoStart(context: Context): Boolean = prefs(context).getBoolean("shizuku_autostart", false)
+    fun setShizukuAutoStart(context: Context, value: Boolean) = prefs(context).edit().putBoolean("shizuku_autostart", value).apply()
+
     fun autoReconnectUsb(context: Context): Boolean =
         prefs(context).getBoolean("auto_reconnect_usb", true)
 

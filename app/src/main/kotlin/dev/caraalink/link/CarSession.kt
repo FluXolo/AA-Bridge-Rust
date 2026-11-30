@@ -117,6 +117,8 @@ class CarSession(
         dev.caraalink.aa.AaReconnectBus.onVideoSettingsChanged = null
         // Closing an Android Auto connection mid-handshake wedges its server ("Already connected" later).
         if (!keepAndroidAuto) dev.caraalink.aa.AaSessionProbe.active?.stop()
+        // Phone unplugged from the car: switch off the head unit server we started (after a grace period).
+        if (!keepAndroidAuto) dev.caraalink.aa.HeadUnitAutoStart.scheduleStop(context)
         aaDecoder?.stop()
         aaDecoder = null
         android.os.Handler(android.os.Looper.getMainLooper()).post { features.stop() }
@@ -169,6 +171,16 @@ class CarSession(
         display.showStatus(CarScreen.STARTING)
         logger.log("openAndroidAuto: checking 127.0.0.1:5277 before starting")
         Thread({
+            // With the Shizuku auto-start on, start the head unit server ourselves first.
+            if (!AndroidAutoServer.isRunning() && dev.caraalink.aa.HeadUnitAutoStart.enabled(context)) {
+                logger.log("openAndroidAuto: server not listening -- auto-starting it")
+                val up = dev.caraalink.aa.HeadUnitAutoStart.start(context)
+                logger.log("openAndroidAuto: auto-start ${if (up) "worked" else "failed"}")
+            }
+            if (released) {
+                openingAa = false
+                return@Thread
+            }
             if (!AndroidAutoServer.isRunning()) {
                 logger.log("openAndroidAuto: server not listening -- waiting for the driver to start it")
                 openingAa = false

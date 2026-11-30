@@ -83,6 +83,9 @@ object AaServiceDiscovery {
 
     /** `SensorType` (sensorsource/message/SensorType.proto) */
     const val SENSOR_LOCATION = 1
+    const val SENSOR_SPEED = 3
+    const val SENSOR_PARKING_BRAKE = 7
+    const val SENSOR_GEAR = 8
     const val SENSOR_NIGHT_MODE = 10
     const val SENSOR_DRIVING_STATUS_DATA = 13
 
@@ -377,6 +380,11 @@ object AaServiceDiscovery {
                     .message(1, AaProtobuf.Writer().int(1, SENSOR_DRIVING_STATUS_DATA).build())
                     .message(1, AaProtobuf.Writer().int(1, SENSOR_LOCATION).build())
                     .message(1, AaProtobuf.Writer().int(1, SENSOR_NIGHT_MODE).build())
+                    // Reported as a parked car (AaSessionProbe), so Android Auto
+                    // doesn't treat it as moving and pause lists or block typing.
+                    .message(1, AaProtobuf.Writer().int(1, SENSOR_SPEED).build())
+                    .message(1, AaProtobuf.Writer().int(1, SENSOR_PARKING_BRAKE).build())
+                    .message(1, AaProtobuf.Writer().int(1, SENSOR_GEAR).build())
                     .build(),
             )
             .build()

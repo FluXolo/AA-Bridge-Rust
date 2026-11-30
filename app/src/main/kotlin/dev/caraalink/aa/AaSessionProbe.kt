@@ -67,8 +67,14 @@ class AaSessionProbe(
         private const val TAG = "AaSessionProbe"
         private const val SHUTDOWN_ACK_TIMEOUT_MS = 1_000L
         private const val SENSOR_NIGHT_MODE = 10L
+        private const val SENSOR_SPEED = 3L
+        private const val SENSOR_PARKING_BRAKE = 7L
+        private const val SENSOR_GEAR = 8L
         private const val SENSOR_DRIVING_STATUS = 13L
+        private val PARKED_SENSORS = setOf(SENSOR_SPEED, SENSOR_PARKING_BRAKE, SENSOR_GEAR, SENSOR_DRIVING_STATUS)
         private const val DRIVING_STATUS_UNRESTRICTED = 0
+        /** `Gear.GEAR_PARK` */
+        private const val GEAR_PARK = 101
 
         @Volatile
         var active: AaSessionProbe? = null
@@ -524,17 +530,26 @@ class AaSessionProbe(
                 runCatching { channel.sendChannelSpecific(AaServiceDiscovery.CHANNEL_SENSOR, AaFraming.MSG_SENSOR_EVENT, batch) }
                     .onFailure { logger.log("SENSOR_EVENT send failed: $it") }
             }
-            // Driving status: without it Android Auto assumes the car is moving and
-            // blocks typing and long lists ("not available while driving"). This
-            // car's link reports no speed or gear, so always say UNRESTRICTED (0),
-            // as openauto does.
-            var drivingSensorStarted = false
-            fun sendDrivingStatus() {
-                val batch = AaProtobuf.Writer()
-                    .message(13, AaProtobuf.Writer().int(1, DRIVING_STATUS_UNRESTRICTED).build()) // driving_status
-                    .build()
+            // "Parked" sensors. Without them Android Auto assumes the car is
+            // moving: it blocks typing and search ("not available while
+            // driving") and throws up its speed-bump / safety pause loading bar
+            // on lists. This car's link reports no speed, gear or handbrake, so
+            // always report a parked car: driving status UNRESTRICTED, speed 0,
+            // gear PARK, parking brake on. Each one goes out only once Android
+            // Auto has started that sensor, and again every 5 s.
+            val parkedSensorsStarted = HashSet<Long>()
+            fun sendParked(type: Long) {
+                val reading = when (type) {
+                    SENSOR_DRIVING_STATUS -> AaProtobuf.Writer().int(1, DRIVING_STATUS_UNRESTRICTED)
+                    SENSOR_SPEED -> AaProtobuf.Writer().int(1, 0) // speed_e3 = 0 m/s
+                    SENSOR_PARKING_BRAKE -> AaProtobuf.Writer().bool(1, true)
+                    SENSOR_GEAR -> AaProtobuf.Writer().int(1, GEAR_PARK)
+                    else -> return
+                }.build()
+                // SensorBatch's field number for each reading is its SensorType number.
+                val batch = AaProtobuf.Writer().message(type.toInt(), reading).build()
                 runCatching { channel.sendChannelSpecific(AaServiceDiscovery.CHANNEL_SENSOR, AaFraming.MSG_SENSOR_EVENT, batch) }
-                    .onFailure { logger.log("SENSOR_EVENT driving send failed: $it") }
+                    .onFailure { logger.log("SENSOR_EVENT parked type=$type send failed: $it") }
             }
             while ((running.get() || draining) && (everEstablished || index < config.maxMessages)) {
                 index++
@@ -542,7 +557,7 @@ class AaSessionProbe(
                     lastPingSentAt = System.currentTimeMillis()
                     sendPing(channel)
                     if (nightSensorStarted) sendNightIfChanged()
-                    if (drivingSensorStarted) sendDrivingStatus()
+                    for (type in parkedSensorsStarted) sendParked(type)
                 }
                 val message = channel.receiveMessage()
                 lastMessageAt = System.currentTimeMillis()
@@ -749,10 +764,10 @@ class AaSessionProbe(
                         logger.log("RX SENSOR_MESSAGE_REQUEST on SENSOR type=$sensorType")
                         val response = AaProtobuf.Writer().int(1, 0).build() // status = STATUS_SUCCESS
                         channel.sendChannelSpecific(message.channelId, AaFraming.MSG_SENSOR_RESPONSE, response)
-                        if (sensorType == SENSOR_DRIVING_STATUS) {
-                            drivingSensorStarted = true
-                            logger.log("TX SENSOR_EVENT driving_status=UNRESTRICTED")
-                            sendDrivingStatus()
+                        if (sensorType != null && sensorType in PARKED_SENSORS) {
+                            parkedSensorsStarted += sensorType
+                            logger.log("TX SENSOR_EVENT parked type=$sensorType")
+                            sendParked(sensorType)
                         }
                         if (sensorType == SENSOR_NIGHT_MODE) {
                             nightSensorStarted = true

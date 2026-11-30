@@ -31,6 +31,10 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.Switch
+import androidx.compose.runtime.DisposableEffect
+import dev.caraalink.aa.HeadUnitAutoStart
+import rikka.shizuku.Shizuku
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -80,6 +84,7 @@ fun SettingsScreen(onBack: () -> Unit, onHelp: () -> Unit, onAbout: () -> Unit) 
     val context = LocalContext.current
     SubScreen(stringResource(R.string.settings), onBack) {
         WirelessCarRow()
+        ShizukuRow()
         DashGroup {
             SettingsRow(painterResource(R.drawable.ic_help), stringResource(R.string.help), onClick = onHelp)
             SettingsRow(rememberVectorPainter(Icons.Rounded.Info), stringResource(R.string.settings_about), onClick = onAbout)
@@ -108,6 +113,65 @@ private fun WirelessCarRow() {
                     AppSettings.setWirelessCar(context, null)
                     car = null
                 }) { Text(stringResource(R.string.settings_forget), fontWeight = FontWeight.Bold) }
+            },
+        )
+    }
+}
+
+/**
+ * Auto-start for Android Auto's head unit server through Shizuku. Off by
+ * default. Turning it on asks for Shizuku's permission, and the row says
+ * what's still missing.
+ */
+@Composable
+private fun ShizukuRow() {
+    val context = LocalContext.current
+    var on by remember { mutableStateOf(AppSettings.shizukuAutoStart(context)) }
+    var status by remember { mutableStateOf(HeadUnitAutoStart.status(context)) }
+    DisposableEffect(Unit) {
+        val refresh = { status = HeadUnitAutoStart.status(context) }
+        val onResult = Shizuku.OnRequestPermissionResultListener { code, _ ->
+            if (code == HeadUnitAutoStart.PERMISSION_REQUEST_CODE) refresh()
+        }
+        val onBinder = Shizuku.OnBinderReceivedListener { refresh() }
+        val onDead = Shizuku.OnBinderDeadListener { refresh() }
+        Shizuku.addRequestPermissionResultListener(onResult)
+        Shizuku.addBinderReceivedListenerSticky(onBinder)
+        Shizuku.addBinderDeadListener(onDead)
+        onDispose {
+            Shizuku.removeRequestPermissionResultListener(onResult)
+            Shizuku.removeBinderReceivedListener(onBinder)
+            Shizuku.removeBinderDeadListener(onDead)
+        }
+    }
+    val toggle = { value: Boolean ->
+        AppSettings.setShizukuAutoStart(context, value)
+        on = value
+        if (value) HeadUnitAutoStart.requestPermission()
+        status = HeadUnitAutoStart.status(context)
+    }
+    val supporting = when (status) {
+        HeadUnitAutoStart.Status.OFF -> R.string.shizuku_status_off
+        HeadUnitAutoStart.Status.NO_ANDROID_AUTO -> R.string.shizuku_status_no_aa
+        HeadUnitAutoStart.Status.SHIZUKU_NOT_RUNNING -> R.string.shizuku_status_not_running
+        HeadUnitAutoStart.Status.SHIZUKU_TOO_OLD -> R.string.shizuku_status_too_old
+        HeadUnitAutoStart.Status.NEEDS_PERMISSION -> R.string.shizuku_status_needs_permission
+        HeadUnitAutoStart.Status.READY -> R.string.shizuku_status_ready
+    }
+    DashGroup {
+        ListItem(
+            colors = ListItemDefaults.colors(containerColor = Color.Transparent),
+            headlineContent = { Text(stringResource(R.string.shizuku_autostart), style = MaterialTheme.typography.bodyLarge) },
+            supportingContent = { Text(stringResource(supporting), color = Dash.Muted) },
+            leadingContent = { Icon(rememberVectorPainter(Icons.Rounded.Refresh), contentDescription = null, tint = MaterialTheme.colorScheme.primary) },
+            trailingContent = { Switch(checked = on, onCheckedChange = toggle) },
+            modifier = Modifier.clickable {
+                // Tapping the row while it's on and waiting for permission asks again.
+                if (on && status == HeadUnitAutoStart.Status.NEEDS_PERMISSION) {
+                    HeadUnitAutoStart.requestPermission()
+                } else {
+                    toggle(!on)
+                }
             },
         )
     }
