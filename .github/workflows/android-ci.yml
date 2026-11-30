@@ -9,7 +9,7 @@ run-name: >-
 
 on:
   push:
-    branches: [main]
+    branches: [main, "release-*"]
   pull_request:
 
 permissions:

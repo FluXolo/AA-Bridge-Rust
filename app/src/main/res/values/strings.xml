@@ -118,6 +118,8 @@
     <string name="support_in_egypt" translatable="false">في مصر؟</string>
     <string name="car_support_line" translatable="false">ادعمه بتمن فنجان قهوة، مثلاً 50 أو 100 جنيه</string>
     <string name="car_support_open_aa" translatable="false">افتح Android Auto</string>
+    <string name="splash_setting">TRABIZA 67 start screen</string>
+    <string name="splash_setting_desc">Shown on the car while Android Auto starts. Off shows the plain Starting screen.</string>
     <string name="shizuku_autostart">Start head unit server automatically</string>
     <string name="shizuku_status_off">Off. Uses Shizuku to start Android Auto\'s head unit server when you plug into the car, and stop it when you unplug.</string>
     <string name="shizuku_status_no_aa">Android Auto\'s head unit server wasn\'t found on this phone.</string>

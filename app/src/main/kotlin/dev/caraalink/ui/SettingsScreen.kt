@@ -85,6 +85,7 @@ fun SettingsScreen(onBack: () -> Unit, onHelp: () -> Unit, onAbout: () -> Unit) 
     SubScreen(stringResource(R.string.settings), onBack) {
         WirelessCarRow()
         ShizukuRow()
+        SplashRow()
         DashGroup {
             SettingsRow(painterResource(R.drawable.ic_help), stringResource(R.string.help), onClick = onHelp)
             SettingsRow(rememberVectorPainter(Icons.Rounded.Info), stringResource(R.string.settings_about), onClick = onAbout)
@@ -173,6 +174,24 @@ private fun ShizukuRow() {
                     toggle(!on)
                 }
             },
+        )
+    }
+}
+
+/** Show TRABIZA 67 on the car while Android Auto starts, or the plain "Starting…" screen. */
+@Composable
+private fun SplashRow() {
+    val context = LocalContext.current
+    var on by remember { mutableStateOf(AppSettings.splashEnabled(context)) }
+    val toggle = { value: Boolean -> AppSettings.setSplashEnabled(context, value); on = value }
+    DashGroup {
+        ListItem(
+            colors = ListItemDefaults.colors(containerColor = Color.Transparent),
+            headlineContent = { Text(stringResource(R.string.splash_setting), style = MaterialTheme.typography.bodyLarge) },
+            supportingContent = { Text(stringResource(R.string.splash_setting_desc), color = Dash.Muted) },
+            leadingContent = { Icon(painterResource(R.drawable.ic_car), contentDescription = null, tint = MaterialTheme.colorScheme.primary) },
+            trailingContent = { Switch(checked = on, onCheckedChange = toggle) },
+            modifier = Modifier.clickable { toggle(!on) },
         )
     }
 }
