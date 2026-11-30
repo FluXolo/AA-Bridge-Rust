@@ -67,6 +67,8 @@ class AaSessionProbe(
         private const val TAG = "AaSessionProbe"
         private const val SHUTDOWN_ACK_TIMEOUT_MS = 1_000L
         private const val SENSOR_NIGHT_MODE = 10L
+        private const val SENSOR_DRIVING_STATUS = 13L
+        private const val DRIVING_STATUS_UNRESTRICTED = 0
 
         @Volatile
         var active: AaSessionProbe? = null
@@ -522,12 +524,25 @@ class AaSessionProbe(
                 runCatching { channel.sendChannelSpecific(AaServiceDiscovery.CHANNEL_SENSOR, AaFraming.MSG_SENSOR_EVENT, batch) }
                     .onFailure { logger.log("SENSOR_EVENT send failed: $it") }
             }
+            // Driving status: without it Android Auto assumes the car is moving and
+            // blocks typing and long lists ("not available while driving"). This
+            // car's link reports no speed or gear, so always say UNRESTRICTED (0),
+            // as openauto does.
+            var drivingSensorStarted = false
+            fun sendDrivingStatus() {
+                val batch = AaProtobuf.Writer()
+                    .message(13, AaProtobuf.Writer().int(1, DRIVING_STATUS_UNRESTRICTED).build()) // driving_status
+                    .build()
+                runCatching { channel.sendChannelSpecific(AaServiceDiscovery.CHANNEL_SENSOR, AaFraming.MSG_SENSOR_EVENT, batch) }
+                    .onFailure { logger.log("SENSOR_EVENT driving send failed: $it") }
+            }
             while ((running.get() || draining) && (everEstablished || index < config.maxMessages)) {
                 index++
                 if (System.currentTimeMillis() - lastPingSentAt > 5_000) {
                     lastPingSentAt = System.currentTimeMillis()
                     sendPing(channel)
                     if (nightSensorStarted) sendNightIfChanged()
+                    if (drivingSensorStarted) sendDrivingStatus()
                 }
                 val message = channel.receiveMessage()
                 lastMessageAt = System.currentTimeMillis()
@@ -734,6 +749,11 @@ class AaSessionProbe(
                         logger.log("RX SENSOR_MESSAGE_REQUEST on SENSOR type=$sensorType")
                         val response = AaProtobuf.Writer().int(1, 0).build() // status = STATUS_SUCCESS
                         channel.sendChannelSpecific(message.channelId, AaFraming.MSG_SENSOR_RESPONSE, response)
+                        if (sensorType == SENSOR_DRIVING_STATUS) {
+                            drivingSensorStarted = true
+                            logger.log("TX SENSOR_EVENT driving_status=UNRESTRICTED")
+                            sendDrivingStatus()
+                        }
                         if (sensorType == SENSOR_NIGHT_MODE) {
                             nightSensorStarted = true
                             sendNightIfChanged()

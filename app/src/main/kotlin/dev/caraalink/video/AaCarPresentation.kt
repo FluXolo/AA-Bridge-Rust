@@ -55,13 +55,8 @@ class AaCarPresentation(
         val root = FrameLayout(context).apply { setBackgroundColor(Color.BLACK) }
         val area = FrameLayout(context)
         val texture = TextureView(context)
-        // The handshake can take a while; say so until the first frame lands instead of showing black.
-        val starting = TextView(context).apply {
-            setText(dev.caraalink.R.string.car_starting)
-            textSize = 24f
-            setTextColor(Color.WHITE)
-            gravity = Gravity.CENTER
-        }
+        // The handshake can take a while; show the TRABIZA 67 splash until the first frame lands instead of black.
+        val starting = trabizaSplash(context)
         texture.surfaceTextureListener = object : TextureView.SurfaceTextureListener {
             override fun onSurfaceTextureAvailable(st: SurfaceTexture, w: Int, h: Int) {
                 st.setDefaultBufferSize(videoWidth, videoHeight)

@@ -1,8 +1,10 @@
-**Release 3: TRABIZA 67 on the car screen.**
+**Release 4: no more "not available while driving" when parked.**
 
-Everything in Release 2, plus:
+Everything in Release 3, plus:
 
-- Until Android Auto's picture arrives, the car screen shows **TRABIZA 67** in big, heavy white letters on black, instead of "Starting…" with a spinner.
-- The car's help pages ("Android Auto needs a tap" and "not responding") are unchanged, so you still see what to do when something goes wrong.
+- AA Bridge now tells Android Auto the car is parked (driving status "unrestricted"), so typing, search and long lists work. Before this, Android Auto got no driving status at all and assumed the car was moving.
+- The **TRABIZA 67** screen now stays up the whole time Android Auto is starting, until its first picture arrives. Before, it only flashed for a moment before the car showed anything.
 
-Install: download the APK below and open it on your phone. It installs over Release 1 or 2. If the official AA Bridge is installed, uninstall it first.
+⚠️ Android Auto no longer knows when you are actually driving, so it won't lock the keyboard on the move. Don't type while driving.
+
+Install: download the APK below and open it on your phone. It installs over Releases 1–3. If the official AA Bridge is installed, uninstall it first.
