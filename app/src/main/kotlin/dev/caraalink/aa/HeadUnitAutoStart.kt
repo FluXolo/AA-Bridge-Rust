@@ -36,7 +36,9 @@ import java.util.concurrent.TimeUnit
  * Shizuku gives shell rights, so everything that uses it is in this file and
  * kept narrow:
  * - Commands come only from [Cmd]: fixed binaries and arguments, with tap
- *   coordinates as checked integers. Shizuku runs them with exec, not a shell,
+ *   coordinates and the install size as checked integers. The one install
+ *   command (`pm install` from stdin) only ever gets an APK that Updater has
+ *   verified as a newer build of this app, signed with this app's key. Shizuku runs them with exec, not a shell,
  *   so no argument is ever interpreted.
  * - Taps only land on nodes that belong to Android Auto (see HeadUnitUi), and
  *   only while Android Auto is the app in front.
@@ -58,6 +60,7 @@ object HeadUnitAutoStart {
     private const val MAX_OUTPUT = 1_000_000
     /** How long to wait for Shizuku's binder after a cold start. */
     private const val SHIZUKU_WAIT_MS = 10_000L
+    private const val INSTALL_TIMEOUT_MS = 180_000L
 
     enum class Status { OFF, NO_ANDROID_AUTO, SHIZUKU_NOT_RUNNING, SHIZUKU_TOO_OLD, NEEDS_PERMISSION, READY }
 
@@ -293,6 +296,7 @@ object HeadUnitAutoStart {
             private const val INPUT = "/system/bin/input"
             private const val UIAUTOMATOR = "/system/bin/uiautomator"
             private const val CAT = "/system/bin/cat"
+            private const val PM = "/system/bin/pm"
             private const val WM = "/system/bin/wm"
             private const val RM = "/system/bin/rm"
             /** Shell-owned scratch file for the screen dump; read and deleted straight away. */
@@ -311,10 +315,28 @@ object HeadUnitAutoStart {
                 require(HeadUnitUi.validPoint(x, y))
                 return Cmd(listOf(INPUT, "tap", x.toString(), y.toString()))
             }
+            /** `pm install -r -S <size>` reads the APK from stdin. */
+            fun installFromStdin(size: Long): Cmd {
+                require(size in 1..(200L * 1024 * 1024))
+                return Cmd(listOf(PM, "install", "-r", "-S", size.toString()))
+            }
             fun dumpUi() = Cmd(listOf(UIAUTOMATOR, "dump", DUMP_FILE))
             fun readDump() = Cmd(listOf(CAT, DUMP_FILE))
             fun deleteDump() = Cmd(listOf(RM, "-f", DUMP_FILE))
         }
+    }
+
+    /** Shizuku can install updates (Updater): running, new enough and permitted. Doesn't need the auto-start switch. */
+    fun shizukuInstallReady() = shizukuReady()
+
+    /**
+     * Installs an APK that Updater has already verified, by streaming it into
+     * `pm install` (like `adb install`). No file is shared with the shell user.
+     * Android still refuses an update signed with a different key.
+     */
+    fun installApk(apk: java.io.File): String {
+        if (!shizukuReady()) return "Shizuku not ready"
+        return run(Cmd.installFromStdin(apk.length()), apk)
     }
 
     /** The screen's view tree as XML (empty on failure). The dump file is deleted right after reading. */
@@ -326,7 +348,7 @@ object HeadUnitAutoStart {
     }
 
     /** Runs [cmd] through Shizuku and returns its output (or the error), reading while it runs so a big UI dump can't stall. */
-    private fun run(cmd: Cmd): String = runCatching {
+    private fun run(cmd: Cmd, stdin: java.io.File? = null): String = runCatching {
         // Shizuku 13 keeps newProcess private (it nudges apps towards its
         // UserService). It still works and is the smallest surface for fixed
         // commands, so it's called by reflection.
@@ -338,7 +360,8 @@ object HeadUnitAutoStart {
             val out = ByteArrayOutputStream()
             val err = ByteArrayOutputStream()
             val readers = listOf(drain(process.inputStream, out), drain(process.errorStream, err))
-            val done = process.waitFor(COMMAND_TIMEOUT_MS, TimeUnit.MILLISECONDS)
+            process.outputStream.use { sink -> stdin?.inputStream()?.use { it.copyTo(sink) } }
+            val done = process.waitFor(if (stdin != null) INSTALL_TIMEOUT_MS else COMMAND_TIMEOUT_MS, TimeUnit.MILLISECONDS)
             readers.forEach { it.join(1_000) }
             val text = synchronized(out) { out.toString(Charsets.UTF_8.name()) } + synchronized(err) { err.toString(Charsets.UTF_8.name()) }
             if (done) text else "timed out $text"

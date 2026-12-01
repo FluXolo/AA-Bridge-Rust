@@ -120,6 +120,15 @@
     <string name="car_support_open_aa" translatable="false">افتح Android Auto</string>
     <string name="splash_setting">TRABIZA 67 start screen</string>
     <string name="splash_setting_desc">Shown on the car while Android Auto starts. Off shows the plain Starting screen.</string>
+    <string name="update_title">Updates</string>
+    <string name="update_tap_to_check">Version %1$s. Tap to check for a new release.</string>
+    <string name="update_checking">Checking GitHub…</string>
+    <string name="update_up_to_date">You\'re on the latest version (%1$s).</string>
+    <string name="update_available">%1$s is available. Tap to download and install. Unplug from the car first: the app restarts.</string>
+    <string name="update_downloading">Downloading… %1$d%%</string>
+    <string name="update_installing">Checking and installing…</string>
+    <string name="update_result">%1$s</string>
+    <string name="update_failed">Update failed: %1$s</string>
     <string name="shizuku_autostart">Start head unit server automatically</string>
     <string name="shizuku_status_off">Off. Uses Shizuku to start Android Auto\'s head unit server when you plug into the car, and stop it when you unplug.</string>
     <string name="shizuku_status_no_aa">Android Auto\'s head unit server wasn\'t found on this phone.</string>

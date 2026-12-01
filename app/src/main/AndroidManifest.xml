@@ -24,6 +24,8 @@
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
     <uses-permission android:name="android.permission.BLUETOOTH_CONNECT" />
+    <!-- In-app updates (update/Updater.kt) without Shizuku: Android's own install prompt. -->
+    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
     <!-- Installing the downloaded update APK ourselves (instead of just
          opening the release page and making the user do it) needs this on
          API 26+, same as any app distributed outside the Play Store. -->
@@ -88,6 +90,12 @@
             android:exported="false"
             android:foregroundServiceType="connectedDevice|microphone|location" />
 
+
+        <!-- Android's installer reports update progress here. Not exported:
+             only our own PendingIntent reaches it. -->
+        <receiver
+            android:name=".update.InstallResultReceiver"
+            android:exported="false" />
 
         <!-- Shizuku hands this app its binder through this provider. Exported
              because the Shizuku server must reach it, but guarded by

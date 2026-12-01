@@ -32,6 +32,9 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.Switch
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import androidx.compose.runtime.DisposableEffect
 import dev.caraalink.aa.HeadUnitAutoStart
 import rikka.shizuku.Shizuku
@@ -86,6 +89,7 @@ fun SettingsScreen(onBack: () -> Unit, onHelp: () -> Unit, onAbout: () -> Unit) 
         WirelessCarRow()
         ShizukuRow()
         SplashRow()
+        UpdateRow()
         DashGroup {
             SettingsRow(painterResource(R.drawable.ic_help), stringResource(R.string.help), onClick = onHelp)
             SettingsRow(rememberVectorPainter(Icons.Rounded.Info), stringResource(R.string.settings_about), onClick = onAbout)
@@ -175,6 +179,62 @@ private fun ShizukuRow() {
                 }
             },
         )
+    }
+}
+
+/**
+ * Check this fork's GitHub releases and install a newer build: silently through
+ * Shizuku when it's set up, else through Android's update prompt.
+ */
+@Composable
+private fun UpdateRow() {
+    val context = LocalContext.current
+    val scope = androidx.compose.runtime.rememberCoroutineScope()
+    val current = remember {
+        runCatching { context.packageManager.getPackageInfo(context.packageName, 0).versionName }.getOrNull() ?: "?"
+    }
+    var state by remember { mutableStateOf(context.getString(R.string.update_tap_to_check, current)) }
+    var busy by remember { mutableStateOf(false) }
+    var found by remember { mutableStateOf<dev.caraalink.update.Updater.Release?>(null) }
+    val log = remember { dev.caraalink.diagnostics.DiagnosticLogger(context, "updater") }
+    val onTap: () -> Unit = onTap@{
+        if (busy) return@onTap
+        busy = true
+        val release = found
+        scope.launch {
+            try {
+                if (release == null) {
+                    state = context.getString(R.string.update_checking)
+                    val latest = withContext(Dispatchers.IO) { dev.caraalink.update.Updater.latest() }
+                    log.log("latest release ${latest.tag}, installed $current")
+                    if (dev.caraalink.update.Updater.isNewer(latest.tag, current)) {
+                        found = latest
+                        state = context.getString(R.string.update_available, latest.tag)
+                    } else {
+                        state = context.getString(R.string.update_up_to_date, current)
+                    }
+                } else {
+                    state = context.getString(R.string.update_downloading, 0)
+                    val result = withContext(Dispatchers.IO) {
+                        val apk = dev.caraalink.update.Updater.download(context, release) { pct ->
+                            scope.launch { state = context.getString(R.string.update_downloading, pct) }
+                        }
+                        withContext(Dispatchers.Main) { state = context.getString(R.string.update_installing) }
+                        dev.caraalink.update.Updater.install(context, apk, log)
+                    }
+                    log.log("install: $result")
+                    state = context.getString(R.string.update_result, result)
+                }
+            } catch (e: Exception) {
+                log.log("update failed: $e")
+                state = context.getString(R.string.update_failed, e.message ?: e.toString())
+            } finally {
+                busy = false
+            }
+        }
+    }
+    DashGroup {
+        SettingsRow(rememberVectorPainter(Icons.Rounded.Refresh), stringResource(R.string.update_title), state, onClick = onTap)
     }
 }
 
