@@ -1,64 +1,76 @@
 package dev.caraalink.aa
 
+import android.app.KeyguardManager
+import android.content.BroadcastReceiver
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.content.pm.PackageManager
 import android.os.Handler
 import android.os.Looper
+import android.os.PowerManager
 import dev.caraalink.diagnostics.DiagnosticLogger
 import dev.caraalink.settings.AppSettings
 import rikka.shizuku.Shizuku
+import java.io.ByteArrayOutputStream
+import java.io.InputStream
 import java.util.concurrent.TimeUnit
 
 /**
  * Starts Android Auto's developer head unit server when the car connects and
  * stops it again after the phone is unplugged, so the driver doesn't have to
- * tap "Start head unit server" in Android Auto's developer menu every drive.
+ * open Android Auto's settings and tap ⋮ > "Start head unit server" every drive.
  *
- * Opt-in (Settings, off by default). It uses Shizuku only when Android Auto's
- * service can't be started directly.
+ * Opt-in (Settings, off by default) and needs Shizuku.
  *
- * Shizuku runs commands with shell (or root) rights, so this file is the only
- * place that touches it, and it is kept deliberately narrow:
- * - The only commands are `am start-foreground-service`, `am startservice`,
- *   `am stopservice` and `am force-stop`, run as a fixed argument list.
- *   Shizuku runs that with exec, not through a shell, so nothing in an argument
- *   is ever interpreted.
- * - The only target is Android Auto's package and its head unit service. The
- *   service class name is read from Android Auto's own manifest and must match
- *   [CLASS_NAME] and that package, or nothing runs.
- * - Nothing outside this app can trigger it: no exported component calls it,
- *   and it runs only from CarSession when a car is connected.
- * - It needs the driver to switch it on here and grant Shizuku's own permission
- *   prompt. Without both, it does nothing.
+ * Why it taps instead of calling the service directly: Android Auto's head unit
+ * service isn't exported, so Android only lets Android Auto itself, the system
+ * or root start it. Shizuku normally runs as the shell user (2000), which gets
+ * "not exported" for that (this is what Release 5 hit). The shell user *can* read
+ * the screen and inject taps, so this does exactly what the driver does by hand:
+ * opens Android Auto's settings, opens ⋮, taps "Start head unit server", and
+ * goes back. With Shizuku in root mode, the direct service start is tried first.
+ * Stopping uses `am force-stop`, which the shell user is allowed to do.
+ *
+ * Shizuku gives shell rights, so everything that uses it is in this file and
+ * kept narrow:
+ * - Commands come only from [Cmd]: fixed binaries and arguments, with tap
+ *   coordinates as checked integers. Shizuku runs them with exec, not a shell,
+ *   so no argument is ever interpreted.
+ * - Taps only land on nodes that belong to Android Auto (see HeadUnitUi), and
+ *   only while Android Auto is the app in front.
+ * - The only targets are Android Auto's package and its own settings screen.
+ * - Nothing outside this app can trigger it, and car data never reaches it.
+ *   It runs only from CarSession while a car is connected, and only once the
+ *   driver has switched it on and granted Shizuku's prompt.
  */
 object HeadUnitAutoStart {
-    private const val AA_PACKAGE = "com.google.android.projection.gearhead"
+    private const val AA_PACKAGE = HeadUnitUi.AA_PACKAGE
     private const val SERVICE_SIMPLE_NAME = "DeveloperHeadUnitNetworkService"
-    private const val KNOWN_SERVICE = "$AA_PACKAGE.companion.$SERVICE_SIMPLE_NAME"
     /** A plain Java class name: dotted identifiers, nothing a command line could read as anything else. */
     private val CLASS_NAME = Regex("^[A-Za-z_][A-Za-z0-9_]*(\\.[A-Za-z_][A-Za-z0-9_$]*)+$")
-    private const val AM = "/system/bin/am"
     const val PERMISSION_REQUEST_CODE = 6767
-    private const val COMMAND_TIMEOUT_MS = 8_000L
+    private const val COMMAND_TIMEOUT_MS = 10_000L
     private const val LISTEN_WAIT_MS = 6_000L
     /** Unplug-and-replug (or a dropped link that reconnects) within this keeps the server up. */
     private const val STOP_DELAY_MS = 10_000L
+    private const val MAX_OUTPUT = 1_000_000
 
     enum class Status { OFF, NO_ANDROID_AUTO, SHIZUKU_NOT_RUNNING, SHIZUKU_TOO_OLD, NEEDS_PERMISSION, READY }
 
     private val main by lazy { Handler(Looper.getMainLooper()) }
     @Volatile private var startedByUs = false
     @Volatile private var pendingStop: Runnable? = null
+    @Volatile private var unlockReceiver: BroadcastReceiver? = null
+    private val running = Any()
 
     fun enabled(context: Context) = AppSettings.shizukuAutoStart(context)
 
     /** What the Settings row shows. */
     fun status(context: Context): Status = when {
         !enabled(context) -> Status.OFF
-        component(context) == null -> Status.NO_ANDROID_AUTO
-        exported(context) -> Status.READY // started directly; Shizuku not needed
+        !aaInstalled(context) -> Status.NO_ANDROID_AUTO
         !shizukuAlive() -> Status.SHIZUKU_NOT_RUNNING
         Shizuku.isPreV11() -> Status.SHIZUKU_TOO_OLD
         !shizukuGranted() -> Status.NEEDS_PERMISSION
@@ -73,47 +85,121 @@ object HeadUnitAutoStart {
 
     /**
      * Blocking, so call it off the main thread. Starts the head unit server if
-     * the setting is on and it isn't running. Returns true once it is listening.
+     * the setting is on and it isn't running. Returns true once it's listening.
+     * If the phone is locked, it waits for the driver to unlock it and then
+     * starts it; CarSession's server poll picks it up from there.
      */
     fun start(context: Context): Boolean {
         cancelStop()
         if (!enabled(context)) return false
         if (AndroidAutoServer.isRunning()) return true
-        val log = DiagnosticLogger(context, "hu-autostart")
-        val service = component(context) ?: run {
-            log.log("Android Auto's head unit service not found -- not starting")
-            return false
-        }
-        if (exported(context)) {
-            log.log("starting ${service.flattenToShortString()} directly")
-            val started = runCatching { context.startService(Intent().setComponent(service)) }
-                .onFailure { log.log("direct start failed: $it") }.isSuccess
-            if (started && waitForServer()) return true.also { startedByUs = true }
-        }
+        val app = context.applicationContext
+        val log = DiagnosticLogger(app, "hu-autostart")
         if (!shizukuReady()) {
-            log.log("Shizuku not ready (${status(context)}) -- leaving the server to the driver")
+            log.log("Shizuku not ready (${status(app)}) -- leaving the server to the driver")
             return false
         }
-        // Plain start first: a foreground start makes Android crash Android Auto
-        // if its service doesn't promote itself in time, so that's only the fallback
-        // (newer Android refuses plain starts of a backgrounded app's service).
-        for (verb in listOf("startservice", "start-foreground-service")) {
-            val result = am(log, verb, "-n", service.flattenToString())
-            log.log("am $verb -> $result")
-            if (waitForServer()) {
-                startedByUs = true
-                log.log("head unit server listening")
-                return true
+        log.log("Shizuku uid=${runCatching { Shizuku.getUid() }.getOrNull()}")
+        if (startService(app, log)) return true
+        if (locked(app)) {
+            log.log("phone locked -- will tap Start head unit server once it's unlocked")
+            main.post { startAfterUnlock(app) }
+            return false
+        }
+        return startByTapping(app, log)
+    }
+
+    /** Root Shizuku only: start the (unexported) service directly. Shell gets "not exported", so skip it there. */
+    private fun startService(context: Context, log: DiagnosticLogger): Boolean {
+        if (runCatching { Shizuku.getUid() }.getOrNull() != 0) return false
+        val service = component(context) ?: return false
+        for (verb in listOf(Cmd.Verb.STARTSERVICE, Cmd.Verb.START_FOREGROUND_SERVICE)) {
+            log.log("am $verb -> ${run(Cmd.serviceCommand(verb, service))}")
+            if (waitForServer()) return true.also { startedByUs = true; log.log("server listening (service start)") }
+        }
+        return false
+    }
+
+    /** Does what the driver does: Android Auto settings > ⋮ > Start head unit server, then back. */
+    private fun startByTapping(context: Context, log: DiagnosticLogger): Boolean = synchronized(running) {
+        if (AndroidAutoServer.isRunning()) true else tapStart(context, log)
+    }
+
+    private fun tapStart(context: Context, log: DiagnosticLogger): Boolean {
+        val power = context.getSystemService(PowerManager::class.java)
+        if (power?.isInteractive == false) log.log("wake -> ${run(Cmd.key(Cmd.Key.WAKEUP))}")
+        // A swipe-only lock screen would sit on top of Android Auto's settings; a PIN/pattern one waits for unlock (start()).
+        log.log("dismiss keyguard -> ${run(Cmd.dismissKeyguard())}")
+        log.log("open AA settings -> ${run(Cmd.openAaSettings()).take(200)}")
+        var tapped = false
+        try {
+            for (attempt in 1..6) {
+                Thread.sleep(if (attempt == 1) 1_500 else 900)
+                val nodes = HeadUnitUi.parse(dumpScreen())
+                if (!HeadUnitUi.aaInFront(nodes)) {
+                    log.log("attempt $attempt: Android Auto not in front (${nodes.size} nodes)")
+                    continue
+                }
+                if (HeadUnitUi.stopItem(nodes) != null) {
+                    log.log("menu says Stop head unit server -- already running")
+                    break
+                }
+                val start = HeadUnitUi.startItem(nodes)
+                if (start != null) {
+                    log.log("tap Start head unit server -> ${run(Cmd.tap(start.centerX, start.centerY))}")
+                    tapped = true
+                    break
+                }
+                val overflow = HeadUnitUi.overflowButton(nodes)
+                if (overflow != null) {
+                    log.log("attempt $attempt: open ⋮ -> ${run(Cmd.tap(overflow.centerX, overflow.centerY))}")
+                } else {
+                    log.log("attempt $attempt: no ⋮ found -- trying the menu key -> ${run(Cmd.key(Cmd.Key.MENU))}")
+                }
+            }
+            val up = tapped && waitForServer()
+            if (up) startedByUs = true
+            log.log("tap start ${if (up) "worked" else "did not start the server"} (tapped=$tapped)")
+            return up || AndroidAutoServer.isRunning()
+        } finally {
+            // Leave Android Auto's settings screen so the phone goes back to what it was showing.
+            Thread.sleep(400)
+            if (HeadUnitUi.aaInFront(HeadUnitUi.parse(dumpScreen()))) log.log("back -> ${run(Cmd.key(Cmd.Key.BACK))}")
+        }
+    }
+
+    /** Main thread. */
+    private fun startAfterUnlock(app: Context) {
+        if (unlockReceiver != null) return
+        val receiver = object : BroadcastReceiver() {
+            override fun onReceive(c: Context, intent: Intent) {
+                clearUnlockWait(app)
+                Thread({
+                    if (enabled(app) && !AndroidAutoServer.isRunning() && shizukuReady()) {
+                        startByTapping(app, DiagnosticLogger(app, "hu-autostart"))
+                    }
+                }, "hu-autostart-unlock").start()
             }
         }
-        log.log("head unit server still not listening after Shizuku start")
-        return false
+        unlockReceiver = receiver
+        // ACTION_USER_PRESENT is a protected system broadcast, so no other app can send it.
+        androidx.core.content.ContextCompat.registerReceiver(
+            app, receiver, IntentFilter(Intent.ACTION_USER_PRESENT), androidx.core.content.ContextCompat.RECEIVER_NOT_EXPORTED,
+        )
+    }
+
+    /** Main thread. */
+    private fun clearUnlockWait(app: Context) {
+        val r = unlockReceiver ?: return
+        unlockReceiver = null
+        runCatching { app.unregisterReceiver(r) }
     }
 
     /** After a USB car session ends: stop the server we started, unless the car comes back within [STOP_DELAY_MS]. */
     fun scheduleStop(context: Context) {
-        if (!startedByUs) return
         val app = context.applicationContext
+        main.post { clearUnlockWait(app) }
+        if (!startedByUs) return
         val stop = Runnable {
             pendingStop = null
             Thread({ stopNow(app) }, "hu-autostop").start()
@@ -130,19 +216,15 @@ object HeadUnitAutoStart {
 
     private fun stopNow(context: Context) {
         if (!startedByUs) return
-        val log = DiagnosticLogger(context, "hu-autostart")
-        val service = component(context) ?: return
         startedByUs = false
-        if (exported(context)) {
-            runCatching { context.stopService(Intent().setComponent(service)) }.onFailure { log.log("direct stop failed: $it") }
-        } else if (shizukuReady()) {
-            log.log("am stopservice -> ${am(log, "stopservice", "-n", service.flattenToString())}")
+        val log = DiagnosticLogger(context, "hu-autostart")
+        if (!shizukuReady()) {
+            log.log("Shizuku gone -- can't stop the head unit server")
+            return
         }
-        Thread.sleep(3_000)
-        // Android Auto doesn't always let go of the port on stopservice; close it for real.
-        if (AndroidAutoServer.isRunning() && shizukuReady()) {
-            log.log("server still listening -- am force-stop $AA_PACKAGE -> ${am(log, "force-stop", AA_PACKAGE)}")
-        }
+        // stopservice is refused for the shell user and doesn't release the port anyway; force-stop does both.
+        log.log("am force-stop $AA_PACKAGE -> ${run(Cmd.forceStopAa())}")
+        Thread.sleep(1_500)
         log.log("head unit server stopped: ${!AndroidAutoServer.isRunning()}")
     }
 
@@ -154,6 +236,12 @@ object HeadUnitAutoStart {
         }
         return AndroidAutoServer.isRunning()
     }
+
+    private fun locked(context: Context) =
+        context.getSystemService(KeyguardManager::class.java)?.isDeviceLocked == true
+
+    private fun aaInstalled(context: Context) =
+        runCatching { context.packageManager.getPackageInfo(AA_PACKAGE, 0) }.isSuccess
 
     /** Android Auto's head unit service, read from its manifest and checked; null when it's missing or looks wrong. */
     private fun component(context: Context): ComponentName? {
@@ -171,14 +259,6 @@ object HeadUnitAutoStart {
         name.length <= 200 && CLASS_NAME.matches(name) && name.startsWith("$AA_PACKAGE.") &&
             name.substringAfterLast('.') == SERVICE_SIMPLE_NAME
 
-    private fun exported(context: Context): Boolean {
-        val service = component(context) ?: return false
-        return runCatching {
-            @Suppress("DEPRECATION")
-            context.packageManager.getServiceInfo(service, PackageManager.MATCH_DISABLED_COMPONENTS).let { it.exported && it.permission == null }
-        }.getOrDefault(false)
-    }
-
     private fun shizukuAlive() = runCatching { Shizuku.pingBinder() }.getOrDefault(false)
 
     private fun shizukuGranted() = runCatching { Shizuku.checkSelfPermission() == PackageManager.PERMISSION_GRANTED }.getOrDefault(false)
@@ -188,41 +268,83 @@ object HeadUnitAutoStart {
         runCatching { Shizuku.getUid() }.getOrNull().let { it == 0 || it == 2000 }
 
     /**
-     * Runs `/system/bin/am` with [args] through Shizuku. Only [AM] is ever run,
-     * with a fixed verb and the checked component or package. Returns the exit
-     * code and the first bit of output, or the error.
+     * Every command this app can run through Shizuku. The constructor is
+     * private, so nothing outside these builders can make one.
      */
-    private fun am(log: DiagnosticLogger, vararg args: String): String {
-        require(args.isNotEmpty() && args[0] in ALLOWED_VERBS) { "am verb not allowed" }
-        return runCatching {
-            // Shizuku 13 keeps newProcess private (it nudges apps towards its
-            // UserService). It still works and is the smallest surface for a
-            // single fixed command, so it's called by reflection.
-            val newProcess = Shizuku::class.java.getDeclaredMethod(
-                "newProcess", Array<String>::class.java, Array<String>::class.java, String::class.java,
-            ).apply { isAccessible = true }
-            val process = newProcess.invoke(null, arrayOf(AM, *args), null, null) as Process
-            try {
-                if (!process.waitFor(COMMAND_TIMEOUT_MS, TimeUnit.MILLISECONDS)) return@runCatching "timed out"
-                val out = (process.inputStream.readUpTo(512) + process.errorStream.readUpTo(512)).decodeToString().trim()
-                "exit=${process.exitValue()} ${out.take(200)}"
-            } finally {
-                process.destroy()
-            }
-        }.getOrElse { e -> "failed: ${e.cause ?: e}".also { log.log("Shizuku am error: $it") } }
-    }
-
-    private val ALLOWED_VERBS = setOf("start-foreground-service", "startservice", "stopservice", "force-stop")
-
-    private fun java.io.InputStream.readUpTo(max: Int): ByteArray {
-        val buf = ByteArray(max)
-        var n = 0
-        while (n < max) {
-            if (available() <= 0) break
-            val r = read(buf, n, max - n)
-            if (r <= 0) break
-            n += r
+    class Cmd private constructor(val argv: List<String>) {
+        enum class Verb(val arg: String) {
+            STARTSERVICE("startservice"), START_FOREGROUND_SERVICE("start-foreground-service");
+            override fun toString() = arg
         }
-        return buf.copyOf(n)
+        enum class Key(val code: String) { WAKEUP("224"), MENU("82"), BACK("4") }
+
+        companion object {
+            private const val AM = "/system/bin/am"
+            private const val INPUT = "/system/bin/input"
+            private const val UIAUTOMATOR = "/system/bin/uiautomator"
+            private const val CAT = "/system/bin/cat"
+            private const val WM = "/system/bin/wm"
+            private const val RM = "/system/bin/rm"
+            /** Shell-owned scratch file for the screen dump; read and deleted straight away. */
+            private const val DUMP_FILE = "/data/local/tmp/aabridge-ui.xml"
+
+            fun serviceCommand(verb: Verb, service: ComponentName): Cmd {
+                require(service.packageName == AA_PACKAGE && isSafeServiceName(service.className))
+                return Cmd(listOf(AM, verb.arg, "-n", service.flattenToString()))
+            }
+            /** Android Auto's exported settings screen, through its own settings deep link. */
+            fun openAaSettings() = Cmd(listOf(AM, "start", "-a", "$AA_PACKAGE.SETTINGS", "-p", AA_PACKAGE))
+            fun dismissKeyguard() = Cmd(listOf(WM, "dismiss-keyguard"))
+            fun forceStopAa() = Cmd(listOf(AM, "force-stop", AA_PACKAGE))
+            fun key(key: Key) = Cmd(listOf(INPUT, "keyevent", key.code))
+            fun tap(x: Int, y: Int): Cmd {
+                require(HeadUnitUi.validPoint(x, y))
+                return Cmd(listOf(INPUT, "tap", x.toString(), y.toString()))
+            }
+            fun dumpUi() = Cmd(listOf(UIAUTOMATOR, "dump", DUMP_FILE))
+            fun readDump() = Cmd(listOf(CAT, DUMP_FILE))
+            fun deleteDump() = Cmd(listOf(RM, "-f", DUMP_FILE))
+        }
     }
+
+    /** The screen's view tree as XML (empty on failure). The dump file is deleted right after reading. */
+    private fun dumpScreen(): String = try {
+        run(Cmd.dumpUi())
+        run(Cmd.readDump())
+    } finally {
+        run(Cmd.deleteDump())
+    }
+
+    /** Runs [cmd] through Shizuku and returns its output (or the error), reading while it runs so a big UI dump can't stall. */
+    private fun run(cmd: Cmd): String = runCatching {
+        // Shizuku 13 keeps newProcess private (it nudges apps towards its
+        // UserService). It still works and is the smallest surface for fixed
+        // commands, so it's called by reflection.
+        val newProcess = Shizuku::class.java.getDeclaredMethod(
+            "newProcess", Array<String>::class.java, Array<String>::class.java, String::class.java,
+        ).apply { isAccessible = true }
+        val process = newProcess.invoke(null, cmd.argv.toTypedArray(), null, null) as Process
+        try {
+            val out = ByteArrayOutputStream()
+            val err = ByteArrayOutputStream()
+            val readers = listOf(drain(process.inputStream, out), drain(process.errorStream, err))
+            val done = process.waitFor(COMMAND_TIMEOUT_MS, TimeUnit.MILLISECONDS)
+            readers.forEach { it.join(1_000) }
+            val text = synchronized(out) { out.toString(Charsets.UTF_8.name()) } + synchronized(err) { err.toString(Charsets.UTF_8.name()) }
+            if (done) text else "timed out $text"
+        } finally {
+            process.destroy()
+        }
+    }.getOrElse { e -> "failed: ${e.cause ?: e}" }
+
+    private fun drain(input: InputStream, into: ByteArrayOutputStream) = Thread {
+        runCatching {
+            val buf = ByteArray(8_192)
+            while (true) {
+                val n = input.read(buf)
+                if (n < 0) break
+                synchronized(into) { if (into.size() < MAX_OUTPUT) into.write(buf, 0, minOf(n, MAX_OUTPUT - into.size())) }
+            }
+        }
+    }.also { it.isDaemon = true; it.start() }
 }

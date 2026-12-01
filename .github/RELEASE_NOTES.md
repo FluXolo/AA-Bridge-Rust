@@ -1,15 +1,21 @@
-**Release 5: no more safety pause, and the head unit server starts by itself.**
+**Release 5.1 (1.7.01): the head unit server really starts by itself now.**
 
-Everything in Release 4, plus:
+Everything in Release 5, plus:
 
-- **No more safety pause / "not available while driving" when parked.** Release 4 already sent Android Auto the "parked" driving status. This also reports the parking brake as on, the gear as Park and the speed as 0, which is what a real car sends.
-- **Optional: start the head unit server automatically (Shizuku).** In Settings, turn on *Start head unit server automatically*. When you plug into the car, AA Bridge starts Android Auto's head unit server for you. About 10 seconds after you unplug, it stops it again.
-  - Needs the [Shizuku](https://shizuku.rikka.app/) app running, and you approve AA Bridge in Shizuku's own prompt. Off by default.
-  - If Android Auto refuses the start (some versions only allow it with Shizuku in root mode), you get the usual "tap Start head unit server" message, so nothing is worse than before.
-- **TRABIZA 67 can be switched off** in Settings (*TRABIZA 67 start screen*). Off brings back the plain "Starting…" screen.
+- **Shizuku auto-start fixed.** Release 5 tried to start Android Auto's head unit service directly. Android blocks that (the service is private to Android Auto, and Shizuku without root can't start it), so you still had to do it by hand. Now AA Bridge does what you do by hand: it opens Android Auto's settings, opens ⋮, taps **Start head unit server**, and goes back. You'll see Android Auto's settings flash on the phone for a second or two.
+  - **Phone locked with a PIN or pattern?** It waits until you unlock, then does it.
+  - With Shizuku in root mode, it starts the service directly instead, with no taps.
+  - **After you unplug:** about 10 seconds later it stops the server by closing Android Auto (`force-stop`).
+- **Detailed logs.** Every step is logged under `hu-autostart` in AA Bridge's logs, so if it still doesn't work on your phone, the logs say exactly where it stopped.
 
-Security: Shizuku gives an app shell-level rights, so this is kept narrow. The only command AA Bridge ever runs through it is `am` (start/stop service, force-stop), aimed only at Android Auto's own package. It runs without a shell, so nothing can be injected. Nothing outside the app can trigger it, and it does nothing unless you switch it on and approve it.
+Security: Shizuku gives shell-level rights, so all of it sits in one file with a fixed list of commands:
+- `am` to open Android Auto's settings or close Android Auto
+- `input` to wake the phone, go back or tap
+- `uiautomator dump` to read the screen
+- `wm dismiss-keyguard` to clear a swipe-only lock screen
+
+Nothing goes through a shell. A tap only happens while Android Auto is the app in front, and only on one of Android Auto's own buttons. Unit tests check that other apps' buttons are never tapped. Nothing outside AA Bridge can trigger it.
 
 ⚠️ Android Auto always thinks the car is parked, so it won't lock the keyboard while you drive. Don't type on the move.
 
-Install: download the APK below and open it on your phone. It installs over Releases 1–4.
+Install: download the APK below and open it on your phone. It installs over earlier releases.

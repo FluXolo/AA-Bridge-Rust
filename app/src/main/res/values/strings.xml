@@ -126,5 +126,5 @@
     <string name="shizuku_status_not_running">Shizuku isn\'t running. Open the Shizuku app and start it.</string>
     <string name="shizuku_status_too_old">Your Shizuku is too old. Update it from its official source.</string>
     <string name="shizuku_status_needs_permission">Waiting for Shizuku permission. Tap to ask again.</string>
-    <string name="shizuku_status_ready">Ready. The server starts when you plug in and stops 10 seconds after you unplug.</string>
+    <string name="shizuku_status_ready">Ready. When you plug in, Android Auto's settings flash on the phone while the server is switched on (unlock first if it's locked). It stops 10 seconds after you unplug.</string>
 </resources>
