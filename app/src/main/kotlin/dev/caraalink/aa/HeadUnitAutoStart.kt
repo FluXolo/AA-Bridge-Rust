@@ -56,6 +56,8 @@ object HeadUnitAutoStart {
     /** Unplug-and-replug (or a dropped link that reconnects) within this keeps the server up. */
     private const val STOP_DELAY_MS = 10_000L
     private const val MAX_OUTPUT = 1_000_000
+    /** How long to wait for Shizuku's binder after a cold start. */
+    private const val SHIZUKU_WAIT_MS = 10_000L
 
     enum class Status { OFF, NO_ANDROID_AUTO, SHIZUKU_NOT_RUNNING, SHIZUKU_TOO_OLD, NEEDS_PERMISSION, READY }
 
@@ -95,6 +97,14 @@ object HeadUnitAutoStart {
         if (AndroidAutoServer.isRunning()) return true
         val app = context.applicationContext
         val log = DiagnosticLogger(app, "hu-autostart")
+        // Plugging in cold-starts this app, and Shizuku only hands over its
+        // binder a moment later (a real log: 1.8 s after the first check). Give
+        // it time instead of giving up straight away.
+        if (!shizukuAlive()) {
+            log.log("waiting for Shizuku's binder")
+            val until = System.currentTimeMillis() + SHIZUKU_WAIT_MS
+            while (!shizukuAlive() && System.currentTimeMillis() < until) Thread.sleep(200)
+        }
         if (!shizukuReady()) {
             log.log("Shizuku not ready (${status(app)}) -- leaving the server to the driver")
             return false
