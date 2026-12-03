@@ -62,14 +62,16 @@ object HeadUnitUi {
     fun stopItem(nodes: List<Node>): Node? = onlyAa(nodes).firstOrNull { STOP.containsMatchIn(it.label) }
 
     /**
-     * The ⋮ overflow button: by its description first, else the right-most
-     * clickable Android Auto node in the top fifth of the screen (the toolbar).
+     * The ⋮ overflow button: by its description first, else (only with
+     * [guessByPosition]) the right-most icon-shaped clickable Android Auto node in
+     * the top fifth of the screen. Menu rows are wide, so they never match.
      */
-    fun overflowButton(nodes: List<Node>): Node? {
+    fun overflowButton(nodes: List<Node>, guessByPosition: Boolean = true): Node? {
         val aa = onlyAa(nodes)
         aa.firstOrNull { it.desc.isNotEmpty() && OVERFLOW.containsMatchIn(it.desc) }?.let { return it }
+        if (!guessByPosition) return null
         val height = nodes.maxOfOrNull { it.bottom } ?: return null
-        return aa.filter { it.clickable && it.bottom <= height / 5 && it.right - it.left < height / 4 }
+        return aa.filter { it.clickable && it.bottom <= height / 5 && it.text.isEmpty() && (it.right - it.left) * 2 <= (it.bottom - it.top) * 3 }
             .maxByOrNull { it.right }
     }
 

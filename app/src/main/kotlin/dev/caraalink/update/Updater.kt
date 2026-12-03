@@ -129,7 +129,9 @@ object Updater {
         verify(context, apk)?.let { return "refused: $it" }
         if (HeadUnitAutoStart.shizukuInstallReady()) {
             log.log("installing through Shizuku")
-            return HeadUnitAutoStart.installApk(apk)
+            val result = HeadUnitAutoStart.installApk(apk).trim()
+            if (result.contains("Success")) return "installed"
+            log.log("Shizuku install didn't work, asking Android instead: $result")
         }
         log.log("installing through Android's installer")
         val installer = context.packageManager.packageInstaller

@@ -31,7 +31,7 @@ class CarStatusPresentation(
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        if (screen == CarScreen.STARTING && dev.caraalink.settings.AppSettings.splashEnabled(context)) {
+        if (screen == CarScreen.STARTING) {
             setContentView(trabizaSplash(context))
             return
         }

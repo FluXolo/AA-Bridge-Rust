@@ -98,10 +98,6 @@ object AppSettings {
     fun audioStereo(context: Context): Boolean =
         prefs(context).getBoolean("audio_stereo", true)
 
-    /** The TRABIZA 67 screen on the car while Android Auto starts; off shows the plain "Starting…" screen. */
-    fun splashEnabled(context: Context): Boolean = prefs(context).getBoolean("trabiza_splash", true)
-    fun setSplashEnabled(context: Context, value: Boolean) = prefs(context).edit().putBoolean("trabiza_splash", value).apply()
-
     /** Start/stop Android Auto's head unit server by itself (HeadUnitAutoStart). Off until the driver turns it on. */
     fun shizukuAutoStart(context: Context): Boolean = prefs(context).getBoolean("shizuku_autostart", false)
     fun setShizukuAutoStart(context: Context, value: Boolean) = prefs(context).edit().putBoolean("shizuku_autostart", value).apply()

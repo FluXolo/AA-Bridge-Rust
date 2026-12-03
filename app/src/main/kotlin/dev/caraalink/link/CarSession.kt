@@ -64,6 +64,7 @@ class CarSession(
             return false
         }
         logger.log("Opened accessory ${accessory.manufacturer}/${accessory.model}")
+        dev.caraalink.aa.HeadUnitAutoStart.carConnected(this)
         ConnectionStateHolder.update {
             it.copy(phase = ConnectionPhase.ATTACHED, accessoryManufacturer = accessory.manufacturer,
                 accessoryModel = accessory.model, lastError = null)
@@ -79,6 +80,7 @@ class CarSession(
 
     /** The same channels over the car's Wi-Fi Direct TCP connections; the car shows up on its first CLIENT_INFO. */
     fun startWireless() {
+        dev.caraalink.aa.HeadUnitAutoStart.carConnected(this)
         features.start()
         transport = SocketTransport(logger, channels(), ::onTransportClosed).also { it.start() }
     }
@@ -117,8 +119,8 @@ class CarSession(
         dev.caraalink.aa.AaReconnectBus.onVideoSettingsChanged = null
         // Closing an Android Auto connection mid-handshake wedges its server ("Already connected" later).
         if (!keepAndroidAuto) dev.caraalink.aa.AaSessionProbe.active?.stop()
-        // Phone unplugged from the car: switch off the head unit server we started (after a grace period).
-        if (!keepAndroidAuto) dev.caraalink.aa.HeadUnitAutoStart.scheduleStop(context)
+        // Phone unplugged from the car: switch off the head unit server (after a grace period).
+        dev.caraalink.aa.HeadUnitAutoStart.carGone(context, this, stopServer = !keepAndroidAuto)
         aaDecoder?.stop()
         aaDecoder = null
         android.os.Handler(android.os.Looper.getMainLooper()).post { features.stop() }

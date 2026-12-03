@@ -1,14 +1,11 @@
-**1.7.02: in-app updates, and Shizuku auto-start waits for Shizuku.**
+**1.7.03: Shizuku commands actually run now.**
 
-Everything in 1.7.01, plus:
+- **Fixed: head unit server auto-start.** In 1.7.01 and 1.7.02 every Shizuku command was cancelled the moment it started ("process hasn't exited" in the log), so nothing was ever tapped.
+- **Fixed: auto-stop.** With the switch on, the head unit server is stopped about 5 seconds after you unplug, even if you started it by hand. It does this by closing Android Auto (force-stop). Plugging back in within that time keeps it running.
+- **Fixed: silent in-app updates through Shizuku.** They had the same bug. If Shizuku can't install, Android's own update prompt now appears instead.
+- Taps and keys only go to the phone's own screen, never the car's, and it never guesses at items inside an open menu.
+- The TRABIZA 67 start screen is always on; its switch is gone.
 
-- **Update from inside the app.** Settings > **Updates**: tap to check this fork's latest GitHub release, then tap again to download and install it.
-  - **With Shizuku set up:** it installs silently, like `adb install`, and the app restarts on the new version.
-  - **Without Shizuku:** Android shows its normal "Update this app?" prompt. The first time, Android may ask you to allow AA Bridge to install apps.
-  - **Before installing, AA Bridge checks the download:** it came over HTTPS from this fork's releases, it's AA Bridge, it's newer than what you have, and it's signed with the same key as your installed copy. Otherwise it refuses. Android checks the key again too.
-  - Unplug from the car before updating, because the app restarts.
-- **Fixed: Shizuku auto-start gave up before Shizuku was ready.** Plugging into the car starts AA Bridge from scratch, and Shizuku connects to an app a moment after it starts. Your log shows AA Bridge checked Shizuku 0.5 s after launch, decided it "isn't running", and left the server to you, while Shizuku was actually there 1.8 s later. Now it waits up to 10 s.
+**Updating from 1.7.02 in the app:** 1.7.02's silent install is the broken one. Stop Shizuku first, then use Settings > Updates and confirm Android's prompt. Start Shizuku again afterwards. Or install the APK below by hand.
 
-From the same log: Android Auto ran for 50 minutes without a problem, and the "parked" sensors went out as they should.
-
-Install: download the APK below and open it on your phone. It installs over earlier releases. From now on, you can also update from Settings > Updates.
+Android Auto is always told the car is parked, so it won't lock the keyboard while you drive. Don't type on the move.

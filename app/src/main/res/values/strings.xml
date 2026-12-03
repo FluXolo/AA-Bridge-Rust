@@ -118,8 +118,6 @@
     <string name="support_in_egypt" translatable="false">في مصر؟</string>
     <string name="car_support_line" translatable="false">ادعمه بتمن فنجان قهوة، مثلاً 50 أو 100 جنيه</string>
     <string name="car_support_open_aa" translatable="false">افتح Android Auto</string>
-    <string name="splash_setting">TRABIZA 67 start screen</string>
-    <string name="splash_setting_desc">Shown on the car while Android Auto starts. Off shows the plain Starting screen.</string>
     <string name="update_title">Updates</string>
     <string name="update_tap_to_check">Version %1$s. Tap to check for a new release.</string>
     <string name="update_checking">Checking GitHub…</string>
@@ -135,5 +133,5 @@
     <string name="shizuku_status_not_running">Shizuku isn\'t running. Open the Shizuku app and start it.</string>
     <string name="shizuku_status_too_old">Your Shizuku is too old. Update it from its official source.</string>
     <string name="shizuku_status_needs_permission">Waiting for Shizuku permission. Tap to ask again.</string>
-    <string name="shizuku_status_ready">Ready. When you plug in, Android Auto\'s settings flash on the phone while the server is switched on (unlock first if it\'s locked). It stops 10 seconds after you unplug.</string>
+    <string name="shizuku_status_ready">Ready. When you plug in, Android Auto\'s settings flash on the phone while the server is switched on (unlock first if it\'s locked). It stops about 5 seconds after you unplug, by closing Android Auto.</string>
 </resources>

@@ -58,6 +58,19 @@ class HeadUnitUiTest {
     }
 
     @Test
+    fun neverGuessesAMenuRow() {
+        // Menu rows are clickable containers with no text of their own.
+        val menu = HeadUnitUi.parse(screen(
+            node(bounds = "[600,100][1060,220]"),
+            node(text = "Quit developer mode", clickable = false, bounds = "[640,130][1000,190]"),
+        ))
+        assertNull(HeadUnitUi.overflowButton(menu))
+        val icon = HeadUnitUi.parse(screen(node(bounds = "[940,100][1080,240]")))
+        assertNotNull(HeadUnitUi.overflowButton(icon))
+        assertNull(HeadUnitUi.overflowButton(icon, guessByPosition = false))
+    }
+
+    @Test
     fun neverTargetsAnotherApp() {
         val nodes = HeadUnitUi.parse(screen(
             node(text = "Start head unit server", pkg = "com.evil.app", bounds = "[600,200][1060,320]"),

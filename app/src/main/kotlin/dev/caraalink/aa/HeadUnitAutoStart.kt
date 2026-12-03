@@ -13,6 +13,7 @@ import android.os.PowerManager
 import dev.caraalink.diagnostics.DiagnosticLogger
 import dev.caraalink.settings.AppSettings
 import rikka.shizuku.Shizuku
+import rikka.shizuku.ShizukuRemoteProcess
 import java.io.ByteArrayOutputStream
 import java.io.InputStream
 import java.util.concurrent.TimeUnit
@@ -56,7 +57,7 @@ object HeadUnitAutoStart {
     private const val COMMAND_TIMEOUT_MS = 10_000L
     private const val LISTEN_WAIT_MS = 6_000L
     /** Unplug-and-replug (or a dropped link that reconnects) within this keeps the server up. */
-    private const val STOP_DELAY_MS = 10_000L
+    private const val STOP_DELAY_MS = 5_000L
     private const val MAX_OUTPUT = 1_000_000
     /** How long to wait for Shizuku's binder after a cold start. */
     private const val SHIZUKU_WAIT_MS = 10_000L
@@ -65,7 +66,8 @@ object HeadUnitAutoStart {
     enum class Status { OFF, NO_ANDROID_AUTO, SHIZUKU_NOT_RUNNING, SHIZUKU_TOO_OLD, NEEDS_PERMISSION, READY }
 
     private val main by lazy { Handler(Looper.getMainLooper()) }
-    @Volatile private var startedByUs = false
+    /** Car sessions alive right now. The server is only stopped when there are none. */
+    private val sessions = java.util.Collections.synchronizedSet(HashSet<Any>())
     @Volatile private var pendingStop: Runnable? = null
     @Volatile private var unlockReceiver: BroadcastReceiver? = null
     private val running = Any()
@@ -128,7 +130,7 @@ object HeadUnitAutoStart {
         val service = component(context) ?: return false
         for (verb in listOf(Cmd.Verb.STARTSERVICE, Cmd.Verb.START_FOREGROUND_SERVICE)) {
             log.log("am $verb -> ${run(Cmd.serviceCommand(verb, service))}")
-            if (waitForServer()) return true.also { startedByUs = true; log.log("server listening (service start)") }
+            if (waitForServer()) return true.also { log.log("server listening (service start)") }
         }
         return false
     }
@@ -145,12 +147,15 @@ object HeadUnitAutoStart {
         log.log("dismiss keyguard -> ${run(Cmd.dismissKeyguard())}")
         log.log("open AA settings -> ${run(Cmd.openAaSettings()).take(200)}")
         var tapped = false
+        var menuOpened = false
         try {
             for (attempt in 1..6) {
                 Thread.sleep(if (attempt == 1) 1_500 else 900)
-                val nodes = HeadUnitUi.parse(dumpScreen())
+                val dump = dumpScreen()
+                val nodes = HeadUnitUi.parse(dump)
                 if (!HeadUnitUi.aaInFront(nodes)) {
-                    log.log("attempt $attempt: Android Auto not in front (${nodes.size} nodes)")
+                    val why = if (nodes.isEmpty()) dump.take(300) else nodes.map { it.pkg }.distinct().toString()
+                    log.log("attempt $attempt: Android Auto not in front (${nodes.size} nodes): $why")
                     continue
                 }
                 if (HeadUnitUi.stopItem(nodes) != null) {
@@ -163,15 +168,20 @@ object HeadUnitAutoStart {
                     tapped = true
                     break
                 }
-                val overflow = HeadUnitUi.overflowButton(nodes)
+                val overflow = HeadUnitUi.overflowButton(nodes, guessByPosition = !menuOpened)
                 if (overflow != null) {
-                    log.log("attempt $attempt: open ⋮ -> ${run(Cmd.tap(overflow.centerX, overflow.centerY))}")
+                    log.log("attempt $attempt: open menu -> ${run(Cmd.tap(overflow.centerX, overflow.centerY))}")
+                    menuOpened = true
+                } else if (!menuOpened) {
+                    log.log("attempt $attempt: no menu button found -- trying the menu key -> ${run(Cmd.key(Cmd.Key.MENU))}")
+                    menuOpened = true
                 } else {
-                    log.log("attempt $attempt: no ⋮ found -- trying the menu key -> ${run(Cmd.key(Cmd.Key.MENU))}")
+                    // Never guess inside an open menu: it also holds "Quit developer mode".
+                    val labels = HeadUnitUi.onlyAa(nodes).map { it.label }.filter { it.isNotEmpty() }.take(15)
+                    log.log("attempt $attempt: no Start head unit server on screen: $labels")
                 }
             }
             val up = tapped && waitForServer()
-            if (up) startedByUs = true
             log.log("tap start ${if (up) "worked" else "did not start the server"} (tapped=$tapped)")
             return up || AndroidAutoServer.isRunning()
         } finally {
@@ -208,11 +218,26 @@ object HeadUnitAutoStart {
         runCatching { app.unregisterReceiver(r) }
     }
 
-    /** After a USB car session ends: stop the server we started, unless the car comes back within [STOP_DELAY_MS]. */
-    fun scheduleStop(context: Context) {
+    /** A car session opened: keep the server up, even if an older session is still closing. */
+    fun carConnected(session: Any) {
+        sessions += session
+        cancelStop()
+    }
+
+    /**
+     * A car session ended. With the setting on and [stopServer], stops the head
+     * unit server (whoever started it) unless a car is back within [STOP_DELAY_MS].
+     */
+    fun carGone(context: Context, session: Any, stopServer: Boolean) {
+        val wasOpen = sessions.remove(session)
         val app = context.applicationContext
-        main.post { clearUnlockWait(app) }
-        if (!startedByUs) return
+        if (sessions.isEmpty()) main.post { clearUnlockWait(app) }
+        if (!wasOpen || !stopServer || !enabled(app) || sessions.isNotEmpty()) return
+        // The foreground service is going away too; keep the CPU up for the few seconds this takes.
+        runCatching {
+            app.getSystemService(PowerManager::class.java)
+                .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "aabridge:hu-autostop").acquire(STOP_DELAY_MS + 10_000L)
+        }
         val stop = Runnable {
             pendingStop = null
             Thread({ stopNow(app) }, "hu-autostop").start()
@@ -227,18 +252,18 @@ object HeadUnitAutoStart {
         pendingStop = null
     }
 
-    private fun stopNow(context: Context) {
-        if (!startedByUs) return
-        startedByUs = false
+    private fun stopNow(context: Context) = synchronized(running) {
         val log = DiagnosticLogger(context, "hu-autostart")
-        if (!shizukuReady()) {
-            log.log("Shizuku gone -- can't stop the head unit server")
-            return
+        when {
+            sessions.isNotEmpty() -> log.log("car is back -- leaving the head unit server on")
+            !AndroidAutoServer.isRunning() -> log.log("head unit server already off")
+            !shizukuReady() -> log.log("Shizuku gone -- can't stop the head unit server")
+            else -> {
+                log.log("am force-stop $AA_PACKAGE -> ${run(Cmd.forceStopAa())}")
+                Thread.sleep(1_500)
+                log.log("head unit server stopped: ${!AndroidAutoServer.isRunning()}")
+            }
         }
-        // stopservice is refused for the shell user and doesn't release the port anyway; force-stop does both.
-        log.log("am force-stop $AA_PACKAGE -> ${run(Cmd.forceStopAa())}")
-        Thread.sleep(1_500)
-        log.log("head unit server stopped: ${!AndroidAutoServer.isRunning()}")
     }
 
     private fun waitForServer(): Boolean {
@@ -295,6 +320,8 @@ object HeadUnitAutoStart {
             private const val AM = "/system/bin/am"
             private const val INPUT = "/system/bin/input"
             private const val UIAUTOMATOR = "/system/bin/uiautomator"
+            /** The phone's own screen; without it a key can go to the car's virtual display. */
+            private const val PHONE_DISPLAY = "0"
             private const val CAT = "/system/bin/cat"
             private const val PM = "/system/bin/pm"
             private const val WM = "/system/bin/wm"
@@ -310,10 +337,10 @@ object HeadUnitAutoStart {
             fun openAaSettings() = Cmd(listOf(AM, "start", "-a", "$AA_PACKAGE.SETTINGS", "-p", AA_PACKAGE))
             fun dismissKeyguard() = Cmd(listOf(WM, "dismiss-keyguard"))
             fun forceStopAa() = Cmd(listOf(AM, "force-stop", AA_PACKAGE))
-            fun key(key: Key) = Cmd(listOf(INPUT, "keyevent", key.code))
+            fun key(key: Key) = Cmd(listOf(INPUT, "-d", PHONE_DISPLAY, "keyevent", key.code))
             fun tap(x: Int, y: Int): Cmd {
                 require(HeadUnitUi.validPoint(x, y))
-                return Cmd(listOf(INPUT, "tap", x.toString(), y.toString()))
+                return Cmd(listOf(INPUT, "-d", PHONE_DISPLAY, "tap", x.toString(), y.toString()))
             }
             /** `pm install -r -S <size>` reads the APK from stdin. */
             fun installFromStdin(size: Long): Cmd {
@@ -355,18 +382,22 @@ object HeadUnitAutoStart {
         val newProcess = Shizuku::class.java.getDeclaredMethod(
             "newProcess", Array<String>::class.java, Array<String>::class.java, String::class.java,
         ).apply { isAccessible = true }
-        val process = newProcess.invoke(null, cmd.argv.toTypedArray(), null, null) as Process
+        val process = newProcess.invoke(null, cmd.argv.toTypedArray(), null, null) as ShizukuRemoteProcess
         try {
             val out = ByteArrayOutputStream()
             val err = ByteArrayOutputStream()
             val readers = listOf(drain(process.inputStream, out), drain(process.errorStream, err))
             process.outputStream.use { sink -> stdin?.inputStream()?.use { it.copyTo(sink) } }
-            val done = process.waitFor(if (stdin != null) INSTALL_TIMEOUT_MS else COMMAND_TIMEOUT_MS, TimeUnit.MILLISECONDS)
+            // Not Process.waitFor(timeout): it polls exitValue() and expects
+            // IllegalThreadStateException, but over Shizuku's binder that arrives as
+            // IllegalArgumentException ("process hasn't exited"), so every command
+            // up to 1.7.02 was destroyed as soon as it started.
+            val done = process.waitForTimeout(if (stdin != null) INSTALL_TIMEOUT_MS else COMMAND_TIMEOUT_MS, TimeUnit.MILLISECONDS)
             readers.forEach { it.join(1_000) }
             val text = synchronized(out) { out.toString(Charsets.UTF_8.name()) } + synchronized(err) { err.toString(Charsets.UTF_8.name()) }
             if (done) text else "timed out $text"
         } finally {
-            process.destroy()
+            runCatching { process.destroy() }
         }
     }.getOrElse { e -> "failed: ${e.cause ?: e}" }
 
