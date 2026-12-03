@@ -88,6 +88,7 @@ fun SettingsScreen(onBack: () -> Unit, onHelp: () -> Unit, onAbout: () -> Unit) 
     SubScreen(stringResource(R.string.settings), onBack) {
         WirelessCarRow()
         ShizukuRow()
+        DrivingLockRow()
         UpdateRow()
         DashGroup {
             SettingsRow(painterResource(R.drawable.ic_help), stringResource(R.string.help), onClick = onHelp)
@@ -236,6 +237,31 @@ private fun UpdateRow() {
     }
     DashGroup {
         SettingsRow(rememberVectorPainter(Icons.Rounded.Refresh), stringResource(R.string.update_title), state, onClick = onTap)
+    }
+}
+
+/** GPS speed decides when Android Auto locks typing; off never locks it. */
+@Composable
+private fun DrivingLockRow() {
+    val context = LocalContext.current
+    var on by remember { mutableStateOf(AppSettings.gpsDrivingLock(context)) }
+    val granted = context.checkSelfPermission(android.Manifest.permission.ACCESS_FINE_LOCATION) ==
+        android.content.pm.PackageManager.PERMISSION_GRANTED
+    val toggle = { value: Boolean -> AppSettings.setGpsDrivingLock(context, value); on = value }
+    val supporting = when {
+        !on -> R.string.driving_lock_off
+        !granted -> R.string.driving_lock_no_permission
+        else -> R.string.driving_lock_on
+    }
+    DashGroup {
+        ListItem(
+            colors = ListItemDefaults.colors(containerColor = Color.Transparent),
+            headlineContent = { Text(stringResource(R.string.driving_lock), style = MaterialTheme.typography.bodyLarge) },
+            supportingContent = { Text(stringResource(supporting), color = Dash.Muted) },
+            leadingContent = { Icon(painterResource(R.drawable.ic_car), contentDescription = null, tint = MaterialTheme.colorScheme.primary) },
+            trailingContent = { Switch(checked = on, onCheckedChange = toggle) },
+            modifier = Modifier.clickable { toggle(!on) },
+        )
     }
 }
 

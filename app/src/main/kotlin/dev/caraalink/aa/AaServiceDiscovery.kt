@@ -380,7 +380,7 @@ object AaServiceDiscovery {
                     .message(1, AaProtobuf.Writer().int(1, SENSOR_DRIVING_STATUS_DATA).build())
                     .message(1, AaProtobuf.Writer().int(1, SENSOR_LOCATION).build())
                     .message(1, AaProtobuf.Writer().int(1, SENSOR_NIGHT_MODE).build())
-                    // Reported as a parked car (AaSessionProbe), so Android Auto
+                    // Reported from GPS speed, else parked (AaSessionProbe), so Android Auto
                     // doesn't treat it as moving and pause lists or block typing.
                     .message(1, AaProtobuf.Writer().int(1, SENSOR_SPEED).build())
                     .message(1, AaProtobuf.Writer().int(1, SENSOR_PARKING_BRAKE).build())

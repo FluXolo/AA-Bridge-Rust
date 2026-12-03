@@ -21,7 +21,10 @@ import org.json.JSONObject
 class CarFeatures(private val context: Context) {
 
     @Volatile private var last: Location? = null
-    private val listener = LocationListener { last = it }
+    private val listener = LocationListener {
+        last = it
+        dev.caraalink.aa.DrivingMonitor.onLocation(it)
+    }
     private var started = false
 
     fun start() {

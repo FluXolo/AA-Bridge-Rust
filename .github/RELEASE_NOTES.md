@@ -1,11 +1,10 @@
-**1.7.03: Shizuku commands actually run now.**
+**1.7.04: typing locks only while you're moving.**
 
-- **Fixed: head unit server auto-start.** In 1.7.01 and 1.7.02 every Shizuku command was cancelled the moment it started ("process hasn't exited" in the log), so nothing was ever tapped.
-- **Fixed: auto-stop.** With the switch on, the head unit server is stopped about 5 seconds after you unplug, even if you started it by hand. It does this by closing Android Auto (force-stop). Plugging back in within that time keeps it running.
-- **Fixed: silent in-app updates through Shizuku.** They had the same bug. If Shizuku can't install, Android's own update prompt now appears instead.
-- Taps and keys only go to the phone's own screen, never the car's, and it never guesses at items inside an open menu.
-- The TRABIZA 67 start screen is always on; its switch is gone.
+- **New: Lock typing while driving** (Settings, on by default). AA Bridge uses the phone's GPS speed. Above about 10 km/h, Android Auto is told the car is moving and applies its own limits; voice still works. About 3 seconds after you stop, typing and search unlock.
+- **No GPS signal:** the lock stays off. If GPS drops while you're moving (a tunnel), the lock holds for 2 minutes first.
+- **Switch it off** and Android Auto always thinks the car is parked, as in 1.6.0 to 1.7.03. Don't type while driving.
+- It needs precise location permission for AA Bridge. The speed is only used on the phone.
 
-**Updating from 1.7.02 in the app:** 1.7.02's silent install is the broken one. Stop Shizuku first, then use Settings > Updates and confirm Android's prompt. Start Shizuku again afterwards. Or install the APK below by hand.
+Includes the Shizuku auto-start, auto-stop and silent update fixes from 1.7.03.
 
-Android Auto is always told the car is parked, so it won't lock the keyboard while you drive. Don't type on the move.
+**Updating from 1.7.02 in the app:** stop Shizuku first, use Settings > Updates, confirm Android's prompt, then start Shizuku again.

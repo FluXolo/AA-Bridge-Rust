@@ -127,6 +127,10 @@
     <string name="update_installing">Checking and installing…</string>
     <string name="update_result">%1$s</string>
     <string name="update_failed">Update failed: %1$s</string>
+    <string name="driving_lock">Lock typing while driving</string>
+    <string name="driving_lock_on">Uses GPS speed. Typing works when you stop and locks when you move. With no GPS signal it stays unlocked.</string>
+    <string name="driving_lock_no_permission">Needs precise location. Allow it for AA Bridge in Android settings. Until then typing is never locked.</string>
+    <string name="driving_lock_off">Off. Android Auto always thinks the car is parked, even while you drive.</string>
     <string name="shizuku_autostart">Start head unit server automatically</string>
     <string name="shizuku_status_off">Off. Uses Shizuku to start Android Auto\'s head unit server when you plug into the car, and stop it when you unplug.</string>
     <string name="shizuku_status_no_aa">Android Auto\'s head unit server wasn\'t found on this phone.</string>

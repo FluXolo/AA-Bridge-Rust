@@ -98,6 +98,10 @@ object AppSettings {
     fun audioStereo(context: Context): Boolean =
         prefs(context).getBoolean("audio_stereo", true)
 
+    /** Tell Android Auto the car is moving when the phone's GPS says so; off always reports a parked car. */
+    fun gpsDrivingLock(context: Context): Boolean = prefs(context).getBoolean("gps_driving_lock", true)
+    fun setGpsDrivingLock(context: Context, value: Boolean) = prefs(context).edit().putBoolean("gps_driving_lock", value).apply()
+
     /** Start/stop Android Auto's head unit server by itself (HeadUnitAutoStart). Off until the driver turns it on. */
     fun shizukuAutoStart(context: Context): Boolean = prefs(context).getBoolean("shizuku_autostart", false)
     fun setShizukuAutoStart(context: Context, value: Boolean) = prefs(context).edit().putBoolean("shizuku_autostart", value).apply()
