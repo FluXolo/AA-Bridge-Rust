@@ -62,6 +62,8 @@ object HeadUnitAutoStart {
     /** How long to wait for Shizuku's binder after a cold start. */
     private const val SHIZUKU_WAIT_MS = 10_000L
     private const val INSTALL_TIMEOUT_MS = 180_000L
+    /** Times Android Auto's settings are reopened when they close mid-way. */
+    private const val MAX_REOPENS = 2
 
     enum class Status { OFF, NO_ANDROID_AUTO, SHIZUKU_NOT_RUNNING, SHIZUKU_TOO_OLD, NEEDS_PERMISSION, READY }
 
@@ -148,14 +150,23 @@ object HeadUnitAutoStart {
         log.log("open AA settings -> ${run(Cmd.openAaSettings()).take(200)}")
         var tapped = false
         var menuOpened = false
+        var reopens = 0
         try {
-            for (attempt in 1..6) {
+            for (attempt in 1..10) {
                 Thread.sleep(if (attempt == 1) 1_500 else 900)
                 val dump = dumpScreen()
                 val nodes = HeadUnitUi.parse(dump)
                 if (!HeadUnitUi.aaInFront(nodes)) {
                     val why = if (nodes.isEmpty()) dump.take(300) else nodes.map { it.pkg }.distinct().toString()
                     log.log("attempt $attempt: Android Auto not in front (${nodes.size} nodes): $why")
+                    // A real drive (1.7.04): right after a force-stop, the menu tap left Android
+                    // Auto's settings and the phone went home. Open them again and start over.
+                    if (nodes.isNotEmpty() && reopens < MAX_REOPENS) {
+                        reopens++
+                        menuOpened = false
+                        log.log("reopen AA settings ($reopens/$MAX_REOPENS) -> ${run(Cmd.openAaSettings()).take(200)}")
+                        Thread.sleep(1_500)
+                    }
                     continue
                 }
                 if (HeadUnitUi.stopItem(nodes) != null) {
@@ -164,13 +175,13 @@ object HeadUnitAutoStart {
                 }
                 val start = HeadUnitUi.startItem(nodes)
                 if (start != null) {
-                    log.log("tap Start head unit server -> ${run(Cmd.tap(start.centerX, start.centerY))}")
+                    log.log("tap Start head unit server at ${start.where} -> ${run(Cmd.tap(start.centerX, start.centerY))}")
                     tapped = true
                     break
                 }
                 val overflow = HeadUnitUi.overflowButton(nodes, guessByPosition = !menuOpened)
                 if (overflow != null) {
-                    log.log("attempt $attempt: open menu -> ${run(Cmd.tap(overflow.centerX, overflow.centerY))}")
+                    log.log("attempt $attempt: open menu at ${overflow.where} -> ${run(Cmd.tap(overflow.centerX, overflow.centerY))}")
                     menuOpened = true
                 } else if (!menuOpened) {
                     log.log("attempt $attempt: no menu button found -- trying the menu key -> ${run(Cmd.key(Cmd.Key.MENU))}")

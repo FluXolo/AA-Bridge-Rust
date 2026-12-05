@@ -24,6 +24,8 @@ object HeadUnitUi {
         val centerX get() = (left + right) / 2
         val centerY get() = (top + bottom) / 2
         val label get() = "$text $desc".trim()
+        /** For the log: what was tapped and where. */
+        val where get() = "'${label.take(40)}' [$left,$top][$right,$bottom]"
     }
 
     private val NODE = Regex("<node\\b[^>]*?/?>")
@@ -64,14 +66,15 @@ object HeadUnitUi {
     /**
      * The ⋮ overflow button: by its description first, else (only with
      * [guessByPosition]) the right-most icon-shaped clickable Android Auto node in
-     * the top fifth of the screen. Menu rows are wide, so they never match.
+     * the top fifth of the screen. Menu rows are wide, so they never match, and
+     * a labelled icon (the back arrow, search) is never guessed at.
      */
     fun overflowButton(nodes: List<Node>, guessByPosition: Boolean = true): Node? {
         val aa = onlyAa(nodes)
         aa.firstOrNull { it.desc.isNotEmpty() && OVERFLOW.containsMatchIn(it.desc) }?.let { return it }
         if (!guessByPosition) return null
         val height = nodes.maxOfOrNull { it.bottom } ?: return null
-        return aa.filter { it.clickable && it.bottom <= height / 5 && it.text.isEmpty() && (it.right - it.left) * 2 <= (it.bottom - it.top) * 3 }
+        return aa.filter { it.clickable && it.bottom <= height / 5 && it.text.isEmpty() && it.desc.isEmpty() && (it.right - it.left) * 2 <= (it.bottom - it.top) * 3 }
             .maxByOrNull { it.right }
     }
 

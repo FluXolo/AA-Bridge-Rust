@@ -71,6 +71,18 @@ class HeadUnitUiTest {
     }
 
     @Test
+    fun neverGuessesTheBackArrow() {
+        // Right-to-left: the back arrow sits where ⋮ usually is.
+        val rtl = HeadUnitUi.parse(screen(
+            node(desc = "Navigate up", bounds = "[940,100][1080,240]"),
+            node(desc = "", bounds = "[0,100][140,240]"),
+        ))
+        assertEquals(0, HeadUnitUi.overflowButton(rtl)!!.left)
+        val onlyBack = HeadUnitUi.parse(screen(node(desc = "Navigate up", bounds = "[940,100][1080,240]")))
+        assertNull(HeadUnitUi.overflowButton(onlyBack))
+    }
+
+    @Test
     fun neverTargetsAnotherApp() {
         val nodes = HeadUnitUi.parse(screen(
             node(text = "Start head unit server", pkg = "com.evil.app", bounds = "[600,200][1060,320]"),

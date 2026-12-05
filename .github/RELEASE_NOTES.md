@@ -1,10 +1,9 @@
-**1.7.04: typing locks only while you're moving.**
+**1.7.05: head unit server auto-start recovers when Android Auto's settings close.**
 
-- **New: Lock typing while driving** (Settings, on by default). AA Bridge uses the phone's GPS speed. Above about 10 km/h, Android Auto is told the car is moving and applies its own limits; voice still works. About 3 seconds after you stop, typing and search unlock.
-- **No GPS signal:** the lock stays off. If GPS drops while you're moving (a tunnel), the lock holds for 2 minutes first.
-- **Switch it off** and Android Auto always thinks the car is parked, as in 1.6.0 to 1.7.03. Don't type while driving.
-- It needs precise location permission for AA Bridge. The speed is only used on the phone.
+From your logs: on the first drive of the day 1.7.04 tapped **Start head unit server** by itself and stopped it after you unplugged. On the next drive, right after Android Auto had been closed, the tap meant for the ⋮ menu sent the phone back to the home screen, so you had to start the server yourself.
 
-Includes the Shizuku auto-start, auto-stop and silent update fixes from 1.7.03.
+- If Android Auto's settings close part-way, AA Bridge now opens them again and retries, up to twice.
+- When it has to guess where the ⋮ button is, it never picks a labelled button such as the back arrow.
+- The log now records exactly which button it tapped, so if it misses again we can see why.
 
-**Updating from 1.7.02 in the app:** stop Shizuku first, use Settings > Updates, confirm Android's prompt, then start Shizuku again.
+Update: Settings > Updates (with Shizuku running it installs by itself), or download the APK below.
