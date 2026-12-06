@@ -1,9 +1,6 @@
-**1.7.05: head unit server auto-start recovers when Android Auto's settings close.**
+**1.7.06: less lag, faster start.**
 
-From your logs: on the first drive of the day 1.7.04 tapped **Start head unit server** by itself and stopped it after you unplugged. On the next drive, right after Android Auto had been closed, the tap meant for the ⋮ menu sent the phone back to the home screen, so you had to start the server yourself.
-
-- If Android Auto's settings close part-way, AA Bridge now opens them again and retries, up to twice.
-- When it has to guess where the ⋮ button is, it never picks a labelled button such as the back arrow.
-- The log now records exactly which button it tapped, so if it misses again we can see why.
+- **Smoother, snappier Android Auto:** it now runs at **60 fps**, the rate your car asks for. It was set to 30, which made the picture and taps feel delayed. Existing installs switch over automatically. You can change it under Settings > Advanced > Target frame rate.
+- **Faster start when you plug in:** with auto-start on, Android Auto came up about 22 s after plugging in on your last drive. Around 11 s of that are gone: AA Bridge no longer re-reads the phone screen just to press Back, skips a 2 s wait it didn't need, and checks the screen sooner.
 
 Update: Settings > Updates (with Shizuku running it installs by itself), or download the APK below.

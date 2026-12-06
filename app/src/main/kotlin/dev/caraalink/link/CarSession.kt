@@ -174,6 +174,7 @@ class CarSession(
         logger.log("openAndroidAuto: checking 127.0.0.1:5277 before starting")
         Thread({
             // With the Shizuku auto-start on, start the head unit server ourselves first.
+            val serverWasUp = AndroidAutoServer.isRunning()
             if (!AndroidAutoServer.isRunning() && dev.caraalink.aa.HeadUnitAutoStart.enabled(context)) {
                 logger.log("openAndroidAuto: server not listening -- auto-starting it")
                 val up = dev.caraalink.aa.HeadUnitAutoStart.start(context)
@@ -195,7 +196,8 @@ class CarSession(
                 return@Thread
             }
             // Gearhead tears down the previous session for ~2s after an exit; don't race it.
-            Thread.sleep(2000)
+            // A server that was only just started has no previous session, so no wait.
+            if (serverWasUp) Thread.sleep(2000)
             if (!mayAutoOpenAa(released, display.screen)) {
                 logger.log("openAndroidAuto: unplugged or closed while starting -- not opening")
                 openingAa = false

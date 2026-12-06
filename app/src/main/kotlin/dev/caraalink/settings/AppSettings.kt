@@ -66,7 +66,7 @@ object AppSettings {
         }
 
     fun frameRate(context: Context): Int =
-        prefs(context).getString("video_frame_rate", "30")?.toIntOrNull() ?: 30
+        prefs(context).getString("video_frame_rate", "60")?.toIntOrNull() ?: 60
 
     fun videoBitrateKbps(context: Context): Int =
         prefs(context).getString("video_bitrate_kbps", "6000")?.toIntOrNull() ?: 6000
@@ -161,6 +161,11 @@ object AppSettings {
         // stretched up to the car's screen and looked soft; 1080p's 1920x785 is scaled down instead.
         if (!p.getBoolean("hq_video_defaults", false)) {
             p.edit().putBoolean("video_downscale_720p", false).putBoolean("hq_video_defaults", true).apply()
+        }
+        // Then once onto 60 fps: the QDLink Emgrand asks for 60 and its link was only getting 30,
+        // which the driver noticed as lag.
+        if (!p.getBoolean("fps60_defaults", false)) {
+            p.edit().putString("video_frame_rate", "60").putBoolean("fps60_defaults", true).apply()
         }
     }
 

@@ -151,12 +151,15 @@ object HeadUnitAutoStart {
         var tapped = false
         var menuOpened = false
         var reopens = 0
+        var aaShowing = false
         try {
             for (attempt in 1..10) {
-                Thread.sleep(if (attempt == 1) 1_500 else 900)
+                // A screen dump already waits for the UI to settle, so only a short pause first.
+                Thread.sleep(if (attempt == 1) 700 else 400)
                 val dump = dumpScreen()
                 val nodes = HeadUnitUi.parse(dump)
-                if (!HeadUnitUi.aaInFront(nodes)) {
+                aaShowing = HeadUnitUi.aaInFront(nodes)
+                if (!aaShowing) {
                     val why = if (nodes.isEmpty()) dump.take(300) else nodes.map { it.pkg }.distinct().toString()
                     log.log("attempt $attempt: Android Auto not in front (${nodes.size} nodes): $why")
                     // A real drive (1.7.04): right after a force-stop, the menu tap left Android
@@ -196,9 +199,15 @@ object HeadUnitAutoStart {
             log.log("tap start ${if (up) "worked" else "did not start the server"} (tapped=$tapped)")
             return up || AndroidAutoServer.isRunning()
         } finally {
-            // Leave Android Auto's settings screen so the phone goes back to what it was showing.
-            Thread.sleep(400)
-            if (HeadUnitUi.aaInFront(HeadUnitUi.parse(dumpScreen()))) log.log("back -> ${run(Cmd.key(Cmd.Key.BACK))}")
+            // Leave Android Auto's settings screen so the phone goes back to what it was
+            // showing. In the background, so the car doesn't wait on it: reading the screen
+            // again first cost about 9 s on a real drive (1.7.04).
+            if (aaShowing) {
+                Thread({
+                    Thread.sleep(300)
+                    log.log("back -> ${run(Cmd.key(Cmd.Key.BACK))}")
+                }, "hu-autostart-back").start()
+            }
         }
     }
 
