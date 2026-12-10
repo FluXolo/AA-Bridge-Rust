@@ -1,0 +1,792 @@
+//! Car session orchestrator, screen state, video pull/push queuing, and watchdog policies (`CarSession.kt`).
+
+use std::collections::VecDeque;
+use std::io::{Read, Write};
+use std::net::{Ipv4Addr, SocketAddr, TcpListener};
+use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
+use std::sync::{Arc, Mutex, Weak};
+use std::time::Duration;
+
+use serde_json::Value;
+
+use crate::adb::AdbTransport;
+use crate::mirror::{
+    CaptureConfig, MirrorControlChannel, MirrorDataChannel, MirrorHost, MirrorStream,
+    StreamHandler, StreamRouter,
+};
+use crate::pxc::{ClientInfoDevice, PxcChannel};
+use crate::qd::{PhoneDisplayInfo, QdTransport};
+use crate::socket_transport::{CarTransport, SocketTransport};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(i32)]
+pub enum CarScreen {
+    Waiting = 0,
+    Starting = 1,
+    NotResponding = 2,
+    Closed = 3,
+    Support = 4,
+}
+
+impl CarScreen {
+    pub fn from_i32(v: i32) -> Option<Self> {
+        match v {
+            0 => Some(Self::Waiting),
+            1 => Some(Self::Starting),
+            2 => Some(Self::NotResponding),
+            3 => Some(Self::Closed),
+            4 => Some(Self::Support),
+            _ => None,
+        }
+    }
+}
+
+pub struct CarScreenInfo;
+
+static SCREEN_IS_PORTRAIT: Mutex<Option<bool>> = Mutex::new(None);
+static SCREEN_WIDTH: AtomicI32 = AtomicI32::new(0);
+static SCREEN_HEIGHT: AtomicI32 = AtomicI32::new(0);
+
+impl CarScreenInfo {
+    pub fn update(width: i32, height: i32) {
+        if width <= 0 || height <= 0 {
+            return;
+        }
+        SCREEN_WIDTH.store(width, Ordering::SeqCst);
+        SCREEN_HEIGHT.store(height, Ordering::SeqCst);
+        *SCREEN_IS_PORTRAIT.lock().unwrap_or_else(|e| e.into_inner()) = Some(height > width);
+    }
+
+    pub fn is_portrait() -> Option<bool> {
+        *SCREEN_IS_PORTRAIT.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    pub fn width() -> i32 {
+        SCREEN_WIDTH.load(Ordering::SeqCst)
+    }
+
+    pub fn height() -> i32 {
+        SCREEN_HEIGHT.load(Ordering::SeqCst)
+    }
+}
+
+/// Pure policy: automatic reopens must not undo an unplug or a deliberate exit.
+pub fn may_auto_open_aa(released: bool, screen: CarScreen) -> bool {
+    !released && screen != CarScreen::Closed && screen != CarScreen::Support
+}
+
+/// Pure policy: a still screen is fine while AA answers pings; 90s video silence is a freeze.
+pub fn aa_stalled(silent_ms: i64, video_stale_ms: i64, silent_limit_ms: i64) -> bool {
+    silent_ms > silent_limit_ms || video_stale_ms > 90_000
+}
+
+/// Pure policy: reconnect backoff >= 30s means AA's server is gone.
+pub fn lost_server(connection_active: bool, inactive_for_ms: i64) -> bool {
+    !connection_active && inactive_for_ms >= 30_000
+}
+
+/// Probes whether `127.0.0.1:port` is currently bound without connecting to it.
+pub fn is_listening(port: u16) -> bool {
+    let addr = SocketAddr::from((Ipv4Addr::LOCALHOST, port));
+    match TcpListener::bind(addr) {
+        Ok(l) => {
+            drop(l);
+            false
+        }
+        Err(e) => e.kind() == std::io::ErrorKind::AddrInUse,
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct DeviceInfo {
+    pub brand: String,
+    pub model: String,
+    pub os_version: String,
+    pub sdk_int: i32,
+    pub display_width_px: i32,
+    pub display_height_px: i32,
+}
+
+impl Default for DeviceInfo {
+    fn default() -> Self {
+        Self {
+            brand: "Android".to_string(),
+            model: "Android".to_string(),
+            os_version: "14".to_string(),
+            sdk_int: 34,
+            display_width_px: 1080,
+            display_height_px: 2400,
+        }
+    }
+}
+
+pub trait CarSessionCallbacks: Send + Sync + 'static {
+    fn log(&self, line: &str);
+    fn log_bytes(&self, dir: &str, bytes: &[u8]);
+    fn verbose_logging(&self) -> bool;
+    fn hex_preview(&self, data: &[u8]) -> String;
+    fn video_bitrate_kbps(&self) -> i32;
+    fn query_gps_json(&self) -> Vec<u8>;
+    fn check_network_json(&self) -> Vec<u8>;
+    fn on_client_info(&self, car_brand: Option<String>);
+    fn on_configure_encoder(&self, width: i32, height: i32, fps: i32, bit_rate: i32);
+    fn on_request_key_frame(&self);
+    fn on_display_touch(&self, action: i32, x: f32, y: f32);
+    fn on_display_redraw(&self);
+    fn on_close_aa(&self);
+    fn on_streaming(&self);
+    fn on_transport_closed(&self, reason: &str);
+    fn on_mirror_frame_stats(&self, size: usize);
+    fn on_mirror_frame_dropped(&self, count: u64);
+}
+
+struct FrameState {
+    config: Option<CaptureConfig>,
+    last_bit_rate: i32,
+    encoder_active: bool,
+    encoder_w: i32,
+    encoder_h: i32,
+    data_stream: Option<Arc<dyn MirrorStream>>,
+    codec_config: Option<Vec<u8>>,
+    config_sent: bool,
+    pull_queue: VecDeque<Vec<u8>>,
+    frames_sent: u64,
+    frames_encoded: u64,
+    frame_requests: u64,
+    pending_requests: usize,
+    waiting_for_key: bool,
+}
+
+pub struct CarSession {
+    self_weak: Weak<CarSession>,
+    callbacks: Arc<dyn CarSessionCallbacks>,
+    device: DeviceInfo,
+    released: AtomicBool,
+    frame_state: Mutex<FrameState>,
+    transport: Mutex<Option<Arc<dyn CarTransport>>>,
+    pxc: Mutex<Option<Arc<PxcChannel>>>,
+    socket_transport: Mutex<Option<Arc<SocketTransport>>>,
+    adb_transport: Mutex<Option<Arc<AdbTransport>>>,
+}
+
+impl CarSession {
+    const MAX_PULL_QUEUE: usize = 2;
+    const ENCODER_STALL_MS: u64 = 200;
+    const MAX_PUSH_LAG_MS: i64 = 150;
+
+    pub fn new(device: DeviceInfo, callbacks: Arc<dyn CarSessionCallbacks>) -> Arc<Self> {
+        Arc::new_cyclic(|weak| Self {
+            self_weak: weak.clone(),
+            callbacks,
+            device,
+            released: AtomicBool::new(false),
+            frame_state: Mutex::new(FrameState {
+                config: None,
+                last_bit_rate: -1,
+                encoder_active: false,
+                encoder_w: 0,
+                encoder_h: 0,
+                data_stream: None,
+                codec_config: None,
+                config_sent: false,
+                pull_queue: VecDeque::new(),
+                frames_sent: 0,
+                frames_encoded: 0,
+                frame_requests: 0,
+                pending_requests: 0,
+                waiting_for_key: true,
+            }),
+            transport: Mutex::new(None),
+            pxc: Mutex::new(None),
+            socket_transport: Mutex::new(None),
+            adb_transport: Mutex::new(None),
+        })
+    }
+
+    pub fn start_cable(
+        self: &Arc<Self>,
+        is_qd: bool,
+        reader: Box<dyn Read + Send>,
+        writer: Box<dyn Write + Send>,
+    ) {
+        let me = Arc::clone(self);
+        if is_qd {
+            let display = PhoneDisplayInfo {
+                width_px: self.device.display_width_px,
+                height_px: self.device.display_height_px,
+                sdk_int: self.device.sdk_int,
+                manufacturer: self.device.brand.clone(),
+                model: self.device.model.clone(),
+            };
+            let cb_log = Arc::clone(&self.callbacks);
+            let cb_bytes = Arc::clone(&self.callbacks);
+            let qd = QdTransport::new(
+                Some(reader),
+                Some(writer),
+                display,
+                Arc::clone(self) as Arc<dyn MirrorHost>,
+                Arc::new(move |line| cb_log.log(line)),
+                Arc::new(move |dir, b| cb_bytes.log_bytes(dir, b)),
+                Box::new(move |reason| me.on_transport_closed(reason)),
+            );
+            qd.start();
+            *self.transport.lock().unwrap_or_else(|e| e.into_inner()) = Some(qd);
+        } else {
+            let adb = AdbTransport::new(
+                reader,
+                writer,
+                Box::new({
+                    let cb = Arc::clone(&self.callbacks);
+                    move |line| cb.log(line)
+                }),
+                self.build_channel_router(),
+                Box::new(move |reason| me.on_transport_closed(reason)),
+            );
+            *self.adb_transport.lock().unwrap_or_else(|e| e.into_inner()) = Some(Arc::clone(&adb));
+            adb.start();
+            *self.transport.lock().unwrap_or_else(|e| e.into_inner()) = Some(adb);
+        }
+    }
+
+    pub fn start_wireless(self: &Arc<Self>) -> Arc<SocketTransport> {
+        let me = Arc::clone(self);
+        let cb_log = Arc::clone(&self.callbacks);
+        let cb_bytes = Arc::clone(&self.callbacks);
+        let sock = SocketTransport::new(
+            Arc::new(move |line| cb_log.log(line)),
+            Arc::new(move |dir, b| cb_bytes.log_bytes(dir, b)),
+            self.build_channel_router(),
+            Box::new(move |reason| me.on_transport_closed(reason)),
+        );
+        *self
+            .socket_transport
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = Some(Arc::clone(&sock));
+        sock.start();
+        *self.transport.lock().unwrap_or_else(|e| e.into_inner()) =
+            Some(Arc::clone(&sock) as Arc<dyn CarTransport>);
+        sock
+    }
+
+    fn build_channel_router(self: &Arc<Self>) -> StreamRouter {
+        let me_for_lookup_pxc = Arc::downgrade(self);
+        let cb_pxc_log = Arc::clone(&self.callbacks);
+        let cb_pxc_info = Arc::clone(&self.callbacks);
+        let cb_pxc_reply = Arc::clone(&self.callbacks);
+        let pxc = Arc::new(PxcChannel::new(
+            ClientInfoDevice {
+                phone_brand: self.device.brand.clone(),
+                phone_model: self.device.model.clone(),
+                phone_os_version: self.device.os_version.clone(),
+            },
+            Box::new(move |id| {
+                me_for_lookup_pxc
+                    .upgrade()
+                    .and_then(|s| s.lookup_stream(id))
+            }),
+            Box::new(move |line| cb_pxc_log.log(line)),
+            Box::new(move |info: &Value| {
+                let brand = info
+                    .get("carBrand")
+                    .and_then(|v| v.as_str())
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_string);
+                cb_pxc_info.on_client_info(brand);
+            }),
+            Box::new(move |cmd| match cmd {
+                0x10430 => Some(cb_pxc_reply.query_gps_json()),
+                0x10750 => Some(cb_pxc_reply.check_network_json()),
+                _ => None,
+            }),
+        ));
+        *self.pxc.lock().unwrap_or_else(|e| e.into_inner()) = Some(Arc::clone(&pxc));
+
+        let cb_ctrl_log = Arc::clone(&self.callbacks);
+        let cb_ctrl_verb = Arc::clone(&self.callbacks);
+        let cb_ctrl_hex = Arc::clone(&self.callbacks);
+        let ctrl = Arc::new(MirrorControlChannel::new(
+            Arc::clone(self),
+            Box::new(move |line| cb_ctrl_log.log(line)),
+            Box::new(move || cb_ctrl_verb.verbose_logging()),
+            Box::new(move |b| cb_ctrl_hex.hex_preview(b)),
+        ));
+
+        let me_for_lookup_data = Arc::downgrade(self);
+        let cb_data_log = Arc::clone(&self.callbacks);
+        let data = Arc::new(MirrorDataChannel::new(
+            Arc::clone(self),
+            Box::new(move |line| cb_data_log.log(line)),
+            Box::new(move |id| {
+                me_for_lookup_data
+                    .upgrade()
+                    .and_then(|s| s.lookup_stream(id))
+            }),
+        ));
+
+        Box::new(move |service| match service {
+            "tcp:10922" => Some(Arc::clone(&pxc) as Arc<dyn StreamHandler>),
+            "tcp:10921" => Some(Arc::clone(&ctrl) as Arc<dyn StreamHandler>),
+            "tcp:10920" => Some(Arc::clone(&data) as Arc<dyn StreamHandler>),
+            _ => None,
+        })
+    }
+
+    fn lookup_stream(&self, local_id: i32) -> Option<Arc<dyn MirrorStream>> {
+        if let Some(adb) = self
+            .adb_transport
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .as_ref()
+        {
+            if let Some(s) = adb.lookup_stream(local_id) {
+                return Some(s);
+            }
+        }
+        if let Some(sock) = self
+            .socket_transport
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .as_ref()
+        {
+            if let Some(s) = sock.lookup_stream(local_id) {
+                return Some(s);
+            }
+        }
+        None
+    }
+
+    pub fn stop(&self) {
+        let t = self
+            .transport
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take();
+        if let Some(t) = t {
+            t.stop("stopped by user");
+        } else {
+            self.release();
+        }
+    }
+
+    fn on_transport_closed(&self, reason: &str) {
+        self.release();
+        self.callbacks.on_transport_closed(reason);
+    }
+
+    pub fn release(&self) {
+        self.released.store(true, Ordering::SeqCst);
+        let mut fs = self.frame_state.lock().unwrap_or_else(|e| e.into_inner());
+        fs.data_stream = None;
+        fs.pull_queue.clear();
+        fs.encoder_active = false;
+    }
+
+    pub fn is_released(&self) -> bool {
+        self.released.load(Ordering::SeqCst)
+    }
+
+    pub fn stats_snapshot(&self) -> (u64, u64, u64, usize, usize) {
+        let fs = self.frame_state.lock().unwrap_or_else(|e| e.into_inner());
+        (
+            fs.frame_requests,
+            fs.frames_sent,
+            fs.frames_encoded,
+            fs.pull_queue.len(),
+            fs.pending_requests,
+        )
+    }
+
+    pub fn mark_encoder_ready(&self, ready: bool) {
+        self.frame_state
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .encoder_active = ready;
+    }
+
+    pub fn on_encoded_frame(&self, data: &[u8], is_config: bool, is_key: bool) {
+        if !is_config {
+            self.callbacks.on_mirror_frame_stats(data.len());
+        }
+        let mut request_key = false;
+        let mut dropped_count = 0u64;
+        {
+            let mut fs = self.frame_state.lock().unwrap_or_else(|e| e.into_inner());
+            fs.frames_encoded += 1;
+            if fs.frames_encoded <= 2 {
+                self.callbacks.log(&format!(
+                    "encoder output #{} config={is_config} key={is_key} {} bytes",
+                    fs.frames_encoded,
+                    data.len()
+                ));
+            }
+            let pull = fs.config.as_ref().is_none_or(|c| c.want_fps == 0);
+            if is_config {
+                fs.codec_config = Some(data.to_vec());
+                fs.config_sent = false;
+                return;
+            }
+            let Some(stream) = fs.data_stream.clone() else {
+                return;
+            };
+            if fs.waiting_for_key {
+                if !is_key {
+                    self.callbacks.on_mirror_frame_dropped(1);
+                    self.callbacks.on_request_key_frame();
+                    return;
+                }
+                fs.waiting_for_key = false;
+            }
+            if pull {
+                if fs.pending_requests > 0 {
+                    fs.pending_requests -= 1;
+                    Self::send_frame_locked(&mut fs, &*stream, data, &*self.callbacks);
+                    return;
+                }
+                if fs.pull_queue.len() >= Self::MAX_PULL_QUEUE {
+                    if !is_key {
+                        fs.waiting_for_key = true;
+                        request_key = true;
+                    } else {
+                        dropped_count = fs.pull_queue.len() as u64;
+                        fs.pull_queue.clear();
+                        fs.pull_queue.push_back(data.to_vec());
+                    }
+                } else {
+                    fs.pull_queue.push_back(data.to_vec());
+                }
+            } else {
+                if stream.backlog_age_ms() > Self::MAX_PUSH_LAG_MS {
+                    if !is_key {
+                        fs.waiting_for_key = true;
+                        request_key = true;
+                    } else {
+                        stream.clear_backlog();
+                        Self::send_frame_locked(&mut fs, &*stream, data, &*self.callbacks);
+                    }
+                } else {
+                    Self::send_frame_locked(&mut fs, &*stream, data, &*self.callbacks);
+                }
+            }
+        }
+        if dropped_count > 0 {
+            self.callbacks.on_mirror_frame_dropped(dropped_count);
+        }
+        if request_key {
+            self.callbacks.on_request_key_frame();
+        }
+    }
+
+    fn send_frame_locked(
+        fs: &mut FrameState,
+        stream: &dyn MirrorStream,
+        frame: &[u8],
+        callbacks: &dyn CarSessionCallbacks,
+    ) {
+        if !fs.config_sent {
+            if let Some(ref cfg) = fs.codec_config {
+                let mut combined = MirrorDataChannel::<Self>::frame(cfg);
+                combined.extend_from_slice(&MirrorDataChannel::<Self>::frame(frame));
+                stream.write(&combined);
+                fs.config_sent = true;
+            } else {
+                stream.write(&MirrorDataChannel::<Self>::frame(frame));
+            }
+        } else {
+            stream.write(&MirrorDataChannel::<Self>::frame(frame));
+        }
+        fs.frames_sent += 1;
+        if fs.frames_sent <= 3 || fs.frames_sent.is_multiple_of(300) {
+            callbacks.log(&format!(
+                "frame sent #{} ({} bytes)",
+                fs.frames_sent,
+                frame.len()
+            ));
+        }
+    }
+
+    fn schedule_starvation_check(&self, stream: Arc<dyn MirrorStream>, sent_before: u64) {
+        let weak = self.self_weak.clone();
+        let _ = std::thread::Builder::new()
+            .name("CarSession-stall".to_string())
+            .spawn(move || {
+                std::thread::sleep(Duration::from_millis(CarSession::ENCODER_STALL_MS));
+                let Some(sess) = weak.upgrade() else {
+                    return;
+                };
+                let mut redraw = false;
+                {
+                    let mut fs = sess.frame_state.lock().unwrap_or_else(|e| e.into_inner());
+                    let same_stream = fs
+                        .data_stream
+                        .as_ref()
+                        .is_some_and(|s| s.local_id() == stream.local_id());
+                    if fs.frames_sent == sent_before && fs.pending_requests > 0 && same_stream {
+                        fs.pending_requests -= 1;
+                        stream.write(&MirrorDataChannel::<CarSession>::NO_FRAME);
+                        redraw = true;
+                    }
+                }
+                if redraw {
+                    sess.callbacks.on_display_redraw();
+                }
+            });
+    }
+}
+
+impl MirrorHost for CarSession {
+    fn on_capture_config(&self, config: CaptureConfig) {
+        CarScreenInfo::update(config.width, config.height);
+        let fps = if config.want_fps > 0 {
+            config.want_fps
+        } else {
+            30
+        };
+        let bit_rate = if config.bit_rate > 0 {
+            config.bit_rate
+        } else {
+            self.callbacks.video_bitrate_kbps() * 1000
+        };
+        let ew = config.encode_width();
+        let eh = config.encode_height();
+        {
+            let mut fs = self.frame_state.lock().unwrap_or_else(|e| e.into_inner());
+            if fs.encoder_active
+                && fs.config.as_ref() == Some(&config)
+                && bit_rate == fs.last_bit_rate
+            {
+                self.callbacks
+                    .log("CONFIG_CAPTURE repeated with no change -- not rebuilding encoder");
+                return;
+            }
+            fs.config = Some(config);
+            fs.last_bit_rate = bit_rate;
+            fs.encoder_w = ew;
+            fs.encoder_h = eh;
+            fs.codec_config = None;
+            fs.config_sent = false;
+            fs.pull_queue.clear();
+        }
+        self.callbacks.on_configure_encoder(ew, eh, fps, bit_rate);
+    }
+
+    fn on_start_video(&self) -> bool {
+        self.callbacks.on_request_key_frame();
+        self.frame_state
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .encoder_active
+    }
+
+    fn on_touch(&self, action: i32, x: i32, y: i32) {
+        let (fx, fy) = {
+            let fs = self.frame_state.lock().unwrap_or_else(|e| e.into_inner());
+            let Some(ref c) = fs.config else {
+                return;
+            };
+            if !fs.encoder_active || c.width <= 0 || c.height <= 0 {
+                return;
+            }
+            (
+                x as f32 * fs.encoder_w as f32 / c.width as f32,
+                y as f32 * fs.encoder_h as f32 / c.height as f32,
+            )
+        };
+        self.callbacks.on_display_touch(action, fx, fy);
+    }
+
+    fn on_key(&self, key: i32) {
+        self.callbacks.log(&format!("car key {key}"));
+        if key == MirrorControlChannel::<Self>::KEY_HOME
+            || key == MirrorControlChannel::<Self>::KEY_BACK
+        {
+            self.callbacks.on_close_aa();
+        }
+    }
+
+    fn on_data_stream_open(&self, stream: Arc<dyn MirrorStream>) {
+        let encoded_so_far = {
+            let mut fs = self.frame_state.lock().unwrap_or_else(|e| e.into_inner());
+            fs.data_stream = Some(stream);
+            fs.config_sent = false;
+            fs.waiting_for_key = true;
+            fs.pending_requests = 0;
+            fs.pull_queue.clear();
+            fs.frames_encoded
+        };
+        self.callbacks.log(&format!(
+            "data stream open; encoded so far={encoded_so_far}, requesting keyframe"
+        ));
+        self.callbacks.on_streaming();
+        self.callbacks.on_request_key_frame();
+        self.callbacks.on_display_redraw();
+    }
+
+    fn on_data_stream_closed(&self, stream_local_id: i32) {
+        let (req, sent, enc) = {
+            let mut fs = self.frame_state.lock().unwrap_or_else(|e| e.into_inner());
+            if fs
+                .data_stream
+                .as_ref()
+                .is_some_and(|s| s.local_id() == stream_local_id)
+            {
+                fs.data_stream = None;
+            }
+            (fs.frame_requests, fs.frames_sent, fs.frames_encoded)
+        };
+        self.callbacks.log(&format!(
+            "data stream closed; requests={req} sent={sent} encoded={enc}"
+        ));
+    }
+
+    fn on_frame_requested(&self, stream: Arc<dyn MirrorStream>) {
+        let (req_num, q_len, sent_before) = {
+            let mut fs = self.frame_state.lock().unwrap_or_else(|e| e.into_inner());
+            fs.frame_requests += 1;
+            let req_num = fs.frame_requests;
+            if let Some(next) = fs.pull_queue.pop_front() {
+                Self::send_frame_locked(&mut fs, &*stream, &next, &*self.callbacks);
+                return;
+            }
+            fs.pending_requests += 1;
+            (req_num, fs.pull_queue.len(), fs.frames_sent)
+        };
+        if req_num <= 3 || req_num.is_multiple_of(100) {
+            self.callbacks
+                .log(&format!("frame request #{req_num} (queued={q_len})"));
+        }
+        self.schedule_starvation_check(stream, sent_before);
+    }
+}
+
+/// Starts a 200ms starvation timer for `CarSession` (to be invoked when wrapping `Arc<CarSession>`).
+pub fn spawn_starvation_watchdog(
+    session: &Arc<CarSession>,
+    stream: Arc<dyn MirrorStream>,
+    sent_before: u64,
+) {
+    let weak = Arc::downgrade(session);
+    let _ = std::thread::Builder::new()
+        .name("CarSession-stall".to_string())
+        .spawn(move || {
+            std::thread::sleep(Duration::from_millis(CarSession::ENCODER_STALL_MS));
+            let Some(sess) = weak.upgrade() else {
+                return;
+            };
+            let mut redraw = false;
+            {
+                let mut fs = sess.frame_state.lock().unwrap_or_else(|e| e.into_inner());
+                let same_stream = fs
+                    .data_stream
+                    .as_ref()
+                    .is_some_and(|s| s.local_id() == stream.local_id());
+                if fs.frames_sent == sent_before && fs.pending_requests > 0 && same_stream {
+                    fs.pending_requests -= 1;
+                    stream.write(&MirrorDataChannel::<CarSession>::NO_FRAME);
+                    redraw = true;
+                }
+            }
+            if redraw {
+                sess.callbacks.on_display_redraw();
+            }
+        });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::mirror::test_helpers::FakeStream;
+
+    struct DummyCb;
+    impl CarSessionCallbacks for DummyCb {
+        fn log(&self, _line: &str) {}
+        fn log_bytes(&self, _dir: &str, _bytes: &[u8]) {}
+        fn verbose_logging(&self) -> bool {
+            false
+        }
+        fn hex_preview(&self, _data: &[u8]) -> String {
+            String::new()
+        }
+        fn video_bitrate_kbps(&self) -> i32 {
+            6000
+        }
+        fn query_gps_json(&self) -> Vec<u8> {
+            br#"{"status":false}"#.to_vec()
+        }
+        fn check_network_json(&self) -> Vec<u8> {
+            br#"{"status":1}"#.to_vec()
+        }
+        fn on_client_info(&self, _car_brand: Option<String>) {}
+        fn on_configure_encoder(&self, _w: i32, _h: i32, _fps: i32, _br: i32) {}
+        fn on_request_key_frame(&self) {}
+        fn on_display_touch(&self, _action: i32, _x: f32, _y: f32) {}
+        fn on_display_redraw(&self) {}
+        fn on_close_aa(&self) {}
+        fn on_streaming(&self) {}
+        fn on_transport_closed(&self, _reason: &str) {}
+        fn on_mirror_frame_stats(&self, _size: usize) {}
+        fn on_mirror_frame_dropped(&self, _count: u64) {}
+    }
+
+    #[test]
+    fn detects_listening_server_without_connecting() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        assert!(is_listening(port));
+        drop(listener);
+        assert!(!is_listening(port));
+    }
+
+    #[test]
+    fn released_or_closed_never_reopens_by_itself() {
+        assert!(!may_auto_open_aa(true, CarScreen::Starting));
+        assert!(!may_auto_open_aa(false, CarScreen::Closed));
+        assert!(!may_auto_open_aa(false, CarScreen::Support));
+        assert!(may_auto_open_aa(false, CarScreen::Starting));
+    }
+
+    #[test]
+    fn still_screen_that_answers_is_not_stalled() {
+        assert!(!aa_stalled(5_000, 60_000, 10_000));
+        assert!(aa_stalled(10_001, 10_001, 10_000));
+        assert!(aa_stalled(0, 90_001, 10_000));
+    }
+
+    #[test]
+    fn server_counts_as_lost_after_thirty_seconds() {
+        assert!(!lost_server(false, 29_999));
+        assert!(lost_server(false, 30_000));
+        assert!(!lost_server(true, 60_000));
+    }
+
+    #[test]
+    fn pull_mode_waits_for_keyframe_and_prepends_codec_config() {
+        let session = CarSession::new(DeviceInfo::default(), Arc::new(DummyCb));
+        session.on_capture_config(CaptureConfig {
+            width: 1920,
+            height: 720,
+            want_fps: 0,
+            want_encoder: 2,
+            bit_rate: 4_000_000,
+            orientation: 1,
+            display_id: 0,
+            support_extend_protocol: 0,
+            align: 16,
+        });
+        session.mark_encoder_ready(true);
+        let stream = FakeStream::new(1);
+        session.on_data_stream_open(stream.clone());
+
+        session.on_encoded_frame(&[0, 0, 0, 1, 0x67, 0x42], true, false);
+        // P-frame before keyframe must be dropped
+        session.on_encoded_frame(&[0, 0, 0, 1, 0x41, 0x9A], false, false);
+        assert!(stream.written.lock().unwrap().is_empty());
+
+        // Request frame, then feed IDR -> gets [codecConfig][IDR]
+        session.on_frame_requested(stream.clone());
+        session.on_encoded_frame(&[0, 0, 0, 1, 0x65, 0x88], false, true);
+        let written = stream.written.lock().unwrap();
+        assert_eq!(1, written.len());
+        assert_eq!(20, written[0].len()); // (4+6) + (4+6)
+    }
+}

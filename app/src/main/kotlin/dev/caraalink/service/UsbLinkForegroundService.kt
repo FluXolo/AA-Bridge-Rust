@@ -28,10 +28,8 @@ import dev.caraalink.R
 import dev.caraalink.settings.AppSettings
 import dev.caraalink.connection.CarLink
 import dev.caraalink.connection.WirelessPhase
-import dev.caraalink.diagnostics.AdbHandshakeProbe
 import dev.caraalink.diagnostics.DiagnosticLogger
-import dev.caraalink.link.QdTransport
-import dev.caraalink.link.SocketTransport
+import dev.caraalink.nativebridge.NativeBridge
 import dev.caraalink.wireless.CarHello
 import dev.caraalink.wireless.CarMatch
 import dev.caraalink.wireless.NearbyDevice
@@ -39,24 +37,17 @@ import dev.caraalink.wireless.RememberedCar
 import dev.caraalink.wireless.WirelessLink
 import dev.caraalink.wireless.findCar
 import java.net.InetAddress
-import dev.caraalink.diagnostics.UsbSnifferDiagnostic
 
 /**
- * Keeps the USB link alive while the app is backgrounded (screen off is
- * expected and fine — see claude/roadmap.md; this does NOT force the screen
- * on, only holds a partial wake lock so the CPU doesn't doze mid-read).
- * Currently only drives [UsbSnifferDiagnostic]; swap in the real protocol
- * once Phase 3 lands.
+ * Keeps the USB link and Wi-Fi Direct transport lifecycle alive while the app
+ * is backgrounded (holding only a partial wake lock, never forcing screen-on).
  */
 class UsbLinkForegroundService : Service() {
 
     private val handler = Handler(Looper.getMainLooper())
     private var wakeLock: PowerManager.WakeLock? = null
-    private var sniffer: UsbSnifferDiagnostic? = null
-    private var adbProbe: AdbHandshakeProbe? = null
     private var session: CarSession? = null
     private var pendingAccessory: UsbAccessory? = null
-    private var resumeActiveMode: ((UsbAccessory) -> Unit)? = null
     private var detachStopRunnable: Runnable? = null
     // Confirmed from real logs (chatgpt-status.md "EIO" findings): the
     // Mirror transport dies with "read failed: EIO" after sustained use,
@@ -142,8 +133,6 @@ class UsbLinkForegroundService : Service() {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         Log.i(TAG, "onStartCommand: action=${intent?.action}")
         when (intent?.action) {
-            ACTION_START_SNIFFER -> handleStart(intent) { accessory -> beginSniffing(accessory) }
-            ACTION_START_ADB_PROBE -> handleStart(intent) { accessory -> beginAdbProbe(accessory) }
             ACTION_START_SESSION -> {
                 // A replug while this service still holds a cable is the same drive, not a fresh connection.
                 val fresh = pendingAccessory == null
@@ -204,37 +193,7 @@ class UsbLinkForegroundService : Service() {
         }
     }
 
-    private fun beginSniffing(accessory: UsbAccessory) {
-        Log.i(TAG, "beginSniffing: ${accessory.manufacturer}/${accessory.model}")
-        adbProbe?.stop()
-        sniffer?.stop()
-        val s = UsbSnifferDiagnostic(this)
-        sniffer = s
-        resumeActiveMode = ::beginSniffing
-        s.start(accessory)
-    }
-
-    private fun beginAdbProbe(accessory: UsbAccessory) {
-        Log.i(TAG, "beginAdbProbe: ${accessory.manufacturer}/${accessory.model}")
-        sniffer?.stop()
-        adbProbe?.stop()
-        val p = AdbHandshakeProbe(this)
-        adbProbe = p
-        resumeActiveMode = ::beginAdbProbe
-        p.start(accessory)
-    }
-
-    private fun beginSession(accessory: UsbAccessory, fresh: Boolean = false) {
-        // Stop a wireless session while link is still WIRELESS, so its ERROR can't stop the service.
-        // It keeps Android Auto running, and the cable session attaches to it (openAndroidAuto).
-        if (ConnectionStateHolder.snapshot.link == CarLink.WIRELESS) {
-            session?.stop()
-            session = null
-        }
-        ConnectionStateHolder.update { it.copy(link = CarLink.CABLE, wireless = WirelessPhase.IDLE, suggestion = null) }
         Log.i(TAG, "beginSession: ${accessory.manufacturer}/${accessory.model}")
-        sniffer?.stop()
-        adbProbe?.stop()
         session?.stop()
         lateinit var s: CarSession
         s = CarSession(this, accessory, showSupportPage = supportPageDue(fresh)) { reason ->
@@ -281,8 +240,6 @@ class UsbLinkForegroundService : Service() {
         detachStopRunnable = null
         runCatching { unregisterReceiver(detachReceiver) }
         runCatching { unregisterReceiver(screenReceiver) }
-        sniffer?.stop()
-        adbProbe?.stop()
         releaseWakeLock()
         super.onDestroy()
     }
@@ -429,12 +386,12 @@ class UsbLinkForegroundService : Service() {
     /** Our own name first; CarbitLink's only if the car hasn't connected back within 3 s. */
     private fun sendHello(host: String, local: InetAddress?) {
         Thread({
-            val before = SocketTransport.accepted
+            val before = NativeBridge.socketTransportAccepted()
             for ((label, pkg) in listOf("own" to packageName, "carbitlink" to CarHello.CARBITLINK_PACKAGE)) {
                 val answered = CarHello.send(host, local, pkg)
                 val until = android.os.SystemClock.elapsedRealtime() + HELLO_WAIT_MS
-                while (SocketTransport.accepted == before && android.os.SystemClock.elapsedRealtime() < until) Thread.sleep(100)
-                if (SocketTransport.accepted > before) {
+                while (NativeBridge.socketTransportAccepted() == before && android.os.SystemClock.elapsedRealtime() < until) Thread.sleep(100)
+                if (NativeBridge.socketTransportAccepted() > before) {
                     wirelessLog.log("hello answered: $label (reply=$answered)")
                     return@Thread
                 }
@@ -531,21 +488,25 @@ class UsbLinkForegroundService : Service() {
 
     /** Transport-level read/write failure, as opposed to a clean close or a real unplug. */
     private fun isTransportIoFailure(reason: String): Boolean =
-        reason.contains("read failed", ignoreCase = true) || reason.contains("write failed", ignoreCase = true) ||
-            reason.startsWith("watchdog")
+        NativeBridge.isTransportIoFailure(reason)
 
     private fun scheduleTransportReconnect() {
         val accessory = pendingAccessory ?: return
-        val qd = accessory.manufacturer == QdTransport.MANUFACTURER
-        // QDLink keeps trying while plugged in; an unplug still stops the service through detachReceiver.
-        if (!qd && transportReconnectAttempts >= MAX_TRANSPORT_RECONNECT_ATTEMPTS) {
-            Log.w(TAG, "scheduleTransportReconnect: giving up after $transportReconnectAttempts attempts")
-            stopSelfCleanly()
-            return
+        val qd = accessory.manufacturer == CarSession.QD_MANUFACTURER
+        val delayMs = if (qd) {
+            transportReconnectAttempts++
+            NativeBridge.qdReconnectDelayMs(transportReconnectAttempts)
+        } else {
+            val next = transportReconnectAttempts + 1
+            val backoff = NativeBridge.carbitReconnectDelayMs(next)
+            if (backoff < 0L) {
+                Log.w(TAG, "scheduleTransportReconnect: giving up after $transportReconnectAttempts attempts")
+                stopSelfCleanly()
+                return
+            }
+            transportReconnectAttempts = next
+            backoff
         }
-        transportReconnectAttempts++
-        val delayMs = if (qd) QD_RECONNECT_DELAYS_MS[minOf(transportReconnectAttempts, QD_RECONNECT_DELAYS_MS.size) - 1]
-            else TRANSPORT_RECONNECT_BASE_DELAY_MS * (1L shl (transportReconnectAttempts - 1))
         Log.i(TAG, "scheduleTransportReconnect: attempt $transportReconnectAttempts in ${delayMs}ms")
         val runnable = Runnable {
             transportReconnectRunnable = null
@@ -581,9 +542,6 @@ class UsbLinkForegroundService : Service() {
             val active = it.wireless == WirelessPhase.SEARCHING || it.wireless == WirelessPhase.CONNECTING || it.wireless == WirelessPhase.RECONNECTING
             it.copy(link = CarLink.NONE, wireless = if (active) WirelessPhase.IDLE else it.wireless)
         }
-        sniffer?.stop()
-        adbProbe?.stop()
-        adbProbe = null
         releaseWakeLock()
         stopForeground(STOP_FOREGROUND_REMOVE)
         stopSelf()
@@ -659,27 +617,27 @@ class UsbLinkForegroundService : Service() {
         private const val TAG = "UsbLinkForegroundService"
         private const val CHANNEL_ID = "usb_link"
         private const val NOTIFICATION_ID = 1
-        private const val MAX_TRANSPORT_RECONNECT_ATTEMPTS = 4
-        private const val TRANSPORT_RECONNECT_BASE_DELAY_MS = 2_000L
-        /** QDLink ignores a cable session within 6 s of the last one (Shams-eldin's Emgrand Auto, from QDLink's code). */
-        private val QD_RECONNECT_DELAYS_MS = longArrayOf(6_000, 6_000, 10_000, 30_000, 60_000)
         private const val OPEN_TO_RECONNECT_ID = 4
         private const val SEARCH_TIMEOUT_MS = 30_000L
         private const val CONNECT_TIMEOUT_MS = 30_000L
         private const val RECONNECT_WINDOW_MS = 120_000L
         private const val HELLO_WAIT_MS = 3_000L
 
-        const val ACTION_START_SNIFFER = "dev.caraalink.service.action.START_SNIFFER"
-        const val ACTION_START_ADB_PROBE = "dev.caraalink.service.action.START_ADB_PROBE"
         const val ACTION_STOP = "dev.caraalink.service.action.STOP"
         const val ACTION_START_SESSION = "dev.caraalink.service.action.START_SESSION"
-        /** A session that just failed stops the service; a leftover ERROR seen by a later update must not. */
-        internal fun shouldStopOnError(previous: ConnectionPhase?, snapshot: ConnectionSnapshot): Boolean =
-            snapshot.phase == ConnectionPhase.ERROR && previous != ConnectionPhase.ERROR && snapshot.link != CarLink.WIRELESS
 
-        /** Null keeps trying: inside the mid-drive window a failed attempt goes back to scanning. */
-        internal fun afterFailedAttempt(reconnectUntil: Long, now: Long): WirelessPhase? =
-            if (now < reconnectUntil) null else WirelessPhase.FAILED
+        internal fun shouldStopOnError(previous: ConnectionPhase?, snapshot: ConnectionSnapshot): Boolean =
+            NativeBridge.shouldStopOnError(
+                previous?.ordinal ?: -1,
+                snapshot.phase.ordinal,
+                snapshot.link.ordinal,
+                snapshot.wireless.ordinal,
+            )
+
+        internal fun afterFailedAttempt(reconnectUntil: Long, now: Long): WirelessPhase? {
+            val idx = NativeBridge.afterFailedAttempt(reconnectUntil, now)
+            return if (idx < 0) null else WirelessPhase.entries.getOrElse(idx) { WirelessPhase.FAILED }
+        }
 
         const val ACTION_START_WIRELESS = "dev.caraalink.service.action.START_WIRELESS"
         const val EXTRA_CAR_ADDRESS = "car_address"

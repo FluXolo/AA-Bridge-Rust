@@ -69,7 +69,7 @@ class AaVideoDecoder(private val width: Int, private val height: Int) {
         dev.caraalink.diagnostics.PerfStats.recordAaFrame(nal.size)
         try {
             val index = freeInputs.poll(10, TimeUnit.MILLISECONDS) ?: run {
-                dev.caraalink.diagnostics.PerfStats.aaDecoderMisses++
+                dev.caraalink.diagnostics.PerfStats.incAaDecoderMisses()
                 return
             }
             val buffer = c.getInputBuffer(index) ?: return

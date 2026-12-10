@@ -30,3 +30,8 @@ usbmon-*.log
 
 # raw device logcat dumps (contain car/device IDs)
 cl*.txt
+
+# Rust
+rust/target/
+app/src/main/jniLibs/
+

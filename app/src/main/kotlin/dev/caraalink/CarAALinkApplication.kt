@@ -23,6 +23,7 @@ class CarAALinkApplication : Application() {
 
     override fun onCreate() {
         super.onCreate()
+        dev.caraalink.nativebridge.NativeBridge.initLogging()
         installCrashLogger()
         startSelfLogcatCapture()
         dev.caraalink.settings.AppSettings.applyFastVideoDefaults(this)

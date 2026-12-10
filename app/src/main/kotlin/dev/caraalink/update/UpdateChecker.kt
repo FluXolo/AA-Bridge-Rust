@@ -28,7 +28,7 @@ import java.net.URL
  */
 object UpdateChecker {
 
-    private const val OWNER = "alimorgaan"
+    private const val OWNER = "FluXolo"
     private const val REPO = "AA-Bridge"
     private const val CHANNEL_ID = "app_updates"
     private const val NOTIFICATION_ID = 4
@@ -68,20 +68,11 @@ object UpdateChecker {
      */
     private fun checkLatestRelease(): UpdateInfo? {
         val body = get("https://api.github.com/repos/$OWNER/$REPO/releases/latest") ?: return null
-        val json = JSONObject(body)
-        val tag = json.getString("tag_name").removePrefix("v")
-        if (tag == BuildConfig.VERSION_NAME) return null
-        return UpdateInfo("Update available: v$tag", json.getString("html_url"), apkAssetUrl(json))
-    }
-
-    /** First `.apk` asset's direct download URL, or null if the release has none attached. */
-    private fun apkAssetUrl(release: JSONObject): String? {
-        val assets = release.optJSONArray("assets") ?: return null
-        for (i in 0 until assets.length()) {
-            val asset = assets.getJSONObject(i)
-            if (asset.getString("name").endsWith(".apk")) return asset.getString("browser_download_url")
-        }
-        return null
+        val parsed = dev.caraalink.nativebridge.NativeBridge.parseLatestReleaseJson(body, BuildConfig.VERSION_NAME)
+            ?: return null
+        val json = JSONObject(parsed)
+        val apkUrl = json.optString("apkUrl").takeIf { it.isNotEmpty() && !json.isNull("apkUrl") }
+        return UpdateInfo(json.getString("title"), json.getString("releaseUrl"), apkUrl)
     }
 
     /** null on a 404 (nothing there to compare against); throws on any other non-2xx. */

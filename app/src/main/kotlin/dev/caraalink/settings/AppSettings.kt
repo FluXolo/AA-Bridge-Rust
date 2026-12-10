@@ -95,7 +95,7 @@ object AppSettings {
      */
     fun videoDpi(context: Context, width: Int, height: Int): Int {
         if (videoDpiAuto(context)) {
-            return (minOf(width, height) / 720f * 213).toInt().coerceIn(120, 320)
+            return dev.caraalink.nativebridge.NativeBridge.videoDpiAuto(width, height)
         }
         return manualVideoDpi(context)
     }

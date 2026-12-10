@@ -9,7 +9,7 @@ import android.net.Uri
 import android.provider.Settings
 import androidx.core.app.NotificationCompat
 import dev.caraalink.R
-import dev.caraalink.link.CarSession
+import dev.caraalink.nativebridge.NativeBridge
 import dev.caraalink.video.CarScreen
 
 /** Android Auto's developer head unit server: detection, opening its settings, and the "needs a tap" notification. */
@@ -19,13 +19,12 @@ object AndroidAutoServer {
     private const val CHANNEL_ID = "aa_needs_tap"
     private const val NOTIFICATION_ID = 3
 
-    fun isRunning(): Boolean = CarSession.isListening(PORT)
+    fun isRunning(): Boolean = NativeBridge.isPortListening(PORT)
 
     /** Only a waiting car reopens Android Auto by itself; Closed waits for the driver. */
     fun shouldAutoOpen(screen: CarScreen, serverRunning: Boolean): Boolean =
-        serverRunning && (screen == CarScreen.WAITING || screen == CarScreen.NOT_RESPONDING)
+        NativeBridge.shouldAutoOpenAaServer(screen.ordinal, serverRunning)
 
-    /** Android Auto's settings deep link first, then its settings activity, launcher, and app info. */
     fun settingsIntent(context: Context): Intent? = listOfNotNull(
         Intent("com.google.android.projection.gearhead.SETTINGS").setPackage(ANDROID_AUTO_PACKAGE),
         Intent().setClassName(

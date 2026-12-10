@@ -1,0 +1,27 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/aa-proto",
+    "crates/carlink-proto",
+    "crates/bridge-core",
+    "crates/aabridge-jni",
+]
+
+[workspace.package]
+edition = "2021"
+version = "1.3.1"
+license = "GPL-3.0-only"
+
+[workspace.dependencies]
+rustls = { version = "0.23", default-features = false, features = ["ring", "tls12", "std"] }
+rustls-pemfile = "2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
+zip = { version = "2", default-features = false, features = ["deflate"] }
+thiserror = "2"
+log = "0.4"
+jni = "0.21"
+libc = "0.2"
+android_logger = "0.14"
