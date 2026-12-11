@@ -18,7 +18,9 @@ mod tests {
     use aa_proto::session::{AaSession, AaSessionCallbacks, AaSessionConfig};
     use carlink_proto::car_session::{CarSession, CarSessionCallbacks, DeviceInfo};
 
-    use crate::aa_jni::{get_aa_session, insert_aa_session, remove_aa_session, AaSessionConfigDto};
+    use crate::aa_jni::{
+        get_aa_session, insert_aa_session, is_loopback_host, remove_aa_session, AaSessionConfigDto,
+    };
     use crate::car_jni::{get_car_session, insert_car_session, remove_car_session, DeviceInfoDto};
     use crate::diag_jni::{clear_all_for_dir, get_or_create_logger, perf_stats};
     use crate::policy_jni::{
@@ -148,7 +150,7 @@ mod tests {
             "tag_name": "v2.0.0",
             "html_url": "https://github.com/FluXolo/AA-Bridge/releases/tag/v2.0.0",
             "assets": [
-                {"name": "AA-Bridge.apk", "browser_download_url": "https://example.com/AA-Bridge.apk"}
+                {"name": "AA-Bridge.apk", "browser_download_url": "https://github.com/FluXolo/AA-Bridge/releases/download/v2.0.0/AA-Bridge.apk"}
             ]
         }"#;
         let rel_json = parse_release_dto(rel_body, "1.3.1").unwrap();
@@ -157,8 +159,15 @@ mod tests {
         assert_eq!(rel_dto.version, "2.0.0");
         assert_eq!(
             rel_dto.apk_url.as_deref(),
-            Some("https://example.com/AA-Bridge.apk")
+            Some("https://github.com/FluXolo/AA-Bridge/releases/download/v2.0.0/AA-Bridge.apk")
         );
+
+        assert!(is_loopback_host("127.0.0.1"));
+        assert!(is_loopback_host("::1"));
+        assert!(is_loopback_host("[::1]"));
+        assert!(is_loopback_host("localhost"));
+        assert!(!is_loopback_host("192.168.1.50"));
+        assert!(!is_loopback_host("example.com"));
     }
 
     #[test]

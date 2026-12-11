@@ -14,6 +14,15 @@ pub struct ReleaseInfo {
     pub apk_url: Option<String>,
 }
 
+pub fn is_allowed_release_page_url(url: &str) -> bool {
+    url.starts_with("https://github.com/")
+}
+
+pub fn is_allowed_apk_url(url: &str) -> bool {
+    url.starts_with("https://github.com/")
+        || url.starts_with("https://objects.githubusercontent.com/")
+}
+
 pub fn parse_latest_release_json(
     body: &str,
     current_version: &str,
@@ -32,6 +41,9 @@ pub fn parse_latest_release_json(
         .and_then(|v| v.as_str())
         .ok_or_else(|| "missing html_url".to_string())?
         .to_string();
+    if !is_allowed_release_page_url(&html_url) {
+        return Err("untrusted release html_url".to_string());
+    }
     let apk_url = val
         .get("assets")
         .and_then(|v| v.as_array())
@@ -42,6 +54,7 @@ pub fn parse_latest_release_json(
                     asset
                         .get("browser_download_url")
                         .and_then(|v| v.as_str())
+                        .filter(|u| is_allowed_apk_url(u))
                         .map(str::to_string)
                 } else {
                     None
@@ -71,16 +84,35 @@ mod tests {
             "tag_name": "v1.4.0",
             "html_url": "https://github.com/FluXolo/AA-Bridge/releases/tag/v1.4.0",
             "assets": [
-                {"name": "notes.txt", "browser_download_url": "https://example.com/notes.txt"},
-                {"name": "AA-Bridge-v1.4.0.apk", "browser_download_url": "https://example.com/app.apk"}
+                {"name": "notes.txt", "browser_download_url": "https://github.com/FluXolo/AA-Bridge/releases/download/v1.4.0/notes.txt"},
+                {"name": "AA-Bridge-v1.4.0.apk", "browser_download_url": "https://github.com/FluXolo/AA-Bridge/releases/download/v1.4.0/AA-Bridge-v1.4.0.apk"}
             ]
         }"#;
         let info = parse_latest_release_json(body, "1.3.1").unwrap().unwrap();
         assert_eq!("Update available: v1.4.0", info.title);
         assert_eq!(
-            Some("https://example.com/app.apk".to_string()),
+            Some(
+                "https://github.com/FluXolo/AA-Bridge/releases/download/v1.4.0/AA-Bridge-v1.4.0.apk"
+                    .to_string()
+            ),
             info.apk_url
         );
         assert!(parse_latest_release_json(body, "1.4.0").unwrap().is_none());
+    }
+
+    #[test]
+    fn rejects_non_github_or_cleartext_urls() {
+        let untrusted_html = r#"{"tag_name":"v1.4.0","html_url":"http://evil.com/r","assets":[]}"#;
+        assert!(parse_latest_release_json(untrusted_html, "1.3.1").is_err());
+
+        let untrusted_apk = r#"{
+            "tag_name":"v1.4.0",
+            "html_url":"https://github.com/FluXolo/AA-Bridge/releases/tag/v1.4.0",
+            "assets":[{"name":"bad.apk","browser_download_url":"https://evil.com/bad.apk"}]
+        }"#;
+        let info = parse_latest_release_json(untrusted_apk, "1.3.1")
+            .unwrap()
+            .unwrap();
+        assert_eq!(None, info.apk_url);
     }
 }

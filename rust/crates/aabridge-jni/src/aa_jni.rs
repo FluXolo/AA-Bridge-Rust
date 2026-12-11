@@ -269,6 +269,15 @@ impl AaSessionCallbacks for JniAaCallbacks {
     }
 }
 
+pub(crate) fn is_loopback_host(host: &str) -> bool {
+    let trimmed = host.trim();
+    trimmed.eq_ignore_ascii_case("localhost")
+        || trimmed
+            .trim_matches(|c| c == '[' || c == ']')
+            .parse::<std::net::IpAddr>()
+            .is_ok_and(|ip| ip.is_loopback())
+}
+
 #[no_mangle]
 pub extern "system" fn Java_dev_caraalink_nativebridge_NativeBridge_aaSessionCreate<'local>(
     mut env: JNIEnv<'local>,
@@ -296,6 +305,13 @@ pub extern "system" fn Java_dev_caraalink_nativebridge_NativeBridge_aaSessionCre
         let cfg = serde_json::from_str::<AaSessionConfigDto>(&raw_cfg)
             .map(|d| AaSessionConfig::from(&d))
             .unwrap_or_default();
+        if !is_loopback_host(&cfg.host) {
+            error!(
+                "aaSessionCreate: refusing non-loopback AA host '{}'",
+                cfg.host
+            );
+            return 0;
+        }
 
         let cert = jbytes_to_vec(&mut env, &cert_pem);
         let key = jbytes_to_vec(&mut env, &key_pem);

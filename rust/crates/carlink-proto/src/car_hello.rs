@@ -13,7 +13,9 @@ impl CarHello {
     pub const CARBITLINK_PACKAGE: &'static str = "net.easyconn.carman.wws";
 
     pub fn packet(package_name: &str) -> Vec<u8> {
-        let body = format!(r#"{{"phoneType":"Android","packageName":"{package_name}"}}"#);
+        let escaped_pkg =
+            serde_json::to_string(package_name).unwrap_or_else(|_| "\"\"".to_string());
+        let body = format!(r#"{{"phoneType":"Android","packageName":{escaped_pkg}}}"#);
         let total = (16 + body.len()) as i32;
         let mut out = Vec::with_capacity(total as usize);
         out.extend_from_slice(&Self::REQUEST.to_le_bytes());
