@@ -82,7 +82,7 @@ class CarSession(
                 override fun onLogBytes(dir: String, bytes: ByteArray) =
                     logger.logBytes(dir, bytes, bytes.size)
 
-                override fun isVerboseLogging(): Boolean = AppSettings.verboseProtocolLogging(context)
+                override fun isVerboseLogging(): Boolean = AppSettings.verboseLogging(context)
 
                 override fun getVideoBitrateKbps(): Int = AppSettings.videoBitrateKbps(context)
 

@@ -142,7 +142,7 @@ class AaSessionProbe(
                 override fun onLogBytes(direction: String, bytes: ByteArray) =
                     logger.logBytes(direction, bytes, bytes.size)
 
-                override fun isVerboseLogging(): Boolean = AppSettings.verboseProtocolLogging(context)
+                override fun isVerboseLogging(): Boolean = AppSettings.verboseLogging(context)
 
                 override fun getNightMode(): Int = when (NightMode.current(context)) {
                     false -> 0
