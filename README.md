@@ -1,6 +1,10 @@
 <p align="center">
-  <img src="docs/logo.svg" alt="AA Bridge" width="480" />
+  <img src="docs/logo.svg" alt="AA Bridge Rust" width="480" />
 </p>
+
+# AA Bridge (Rust)
+
+**AA Bridge (Rust)** (`FluXolo/AA-Bridge-Rust`) is a Rust-core rebuild of [Trabiz0/AA-Bridge](https://github.com/Trabiz0/AA-Bridge). All core protocols, transports, session state machines, link policies, display/touch math, and diagnostics run in Rust (`rust/`) via JNI (`libaabridge.so`), paired with a thin Kotlin Android shell (`app/`).
 
 AA Bridge brings Android Auto to cars whose screen only supports CarbitLink (also called EasyConnection) or QDLink phone mirroring.
 
@@ -36,7 +40,13 @@ The app runs on your phone. It starts a local Android Auto session and sends it 
 
 ## Download
 
-Download [AA-Bridge.apk](https://github.com/alimorgaan/AA-Bridge/releases/latest/download/AA-Bridge.apk), the latest release. Android asks once to allow installs from your browser or chat app. The app checks for updates by itself.
+Download the latest release from [Releases](https://github.com/FluXolo/AA-Bridge-Rust/releases/latest):
+
+- **Universal (`*-universal.apk`):** works on all supported devices (`arm64-v8a`, `armeabi-v7a`, `x86_64`).
+- **64-bit ARM (`*-arm64-v8a.apk`):** smaller APK for modern `v8a` Android phones.
+- **64-bit x86 (`*-x86_64.apk`):** smaller APK for `x64` devices and emulators.
+
+Android asks once to allow installs from your browser or chat app. The app checks for updates by itself.
 
 ## Setup
 
@@ -70,17 +80,28 @@ Plugging in the cable while connected wirelessly switches over without restartin
 
 ## Building
 
-Needs JDK 17 and the Android SDK.
+Needs JDK 17, Android SDK + NDK (`27.2.12479018`), Rust (`stable`), and `cargo-ndk`.
 
 ```bash
-./gradlew assembleDebug
+rustup target add aarch64-linux-android armv7-linux-androideabi x86_64-linux-android
+cargo install cargo-ndk
+
+cd rust
+cargo test --workspace
+cargo build --release -p aabridge-jni
+cargo ndk -t arm64-v8a -t armeabi-v7a -t x86_64 -o ../app/src/main/jniLibs build --release -p aabridge-jni
+cd ..
+
+./gradlew assembleRelease
+# Or for debug APKs + JVM JNI unit tests:
+./gradlew assembleDebug testDebugUnitTest
 ```
 
-Release builds are signed only when `keystore.properties` (storeFile, storePassword, keyAlias, keyPassword) is in the project root. It is gitignored.
+Release builds are signed with `keystore.properties` (`storeFile`, `storePassword`, `keyAlias`, `keyPassword`, gitignored) when present, or fall back to `app/debug.keystore`.
 
 ## Credits
 
-Based on [CarAALink](https://github.com/JObersi10/CarAALink) by JObersi10. The Android Auto head unit certificate comes from aasdk, see [PROVENANCE.md](app/src/main/assets/aa/PROVENANCE.md).
+Forked and rebuilt in Rust from [Trabiz0/AA-Bridge](https://github.com/Trabiz0/AA-Bridge) by Ali Morgan, which is based on [CarAALink](https://github.com/JObersi10/CarAALink) by JObersi10. The Android Auto head unit certificate comes from aasdk, see [PROVENANCE.md](app/src/main/assets/aa/PROVENANCE.md).
 
 ## License
 

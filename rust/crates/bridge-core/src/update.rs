@@ -3,7 +3,7 @@
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-pub const DEFAULT_REPO: &str = "FluXolo/AA-Bridge";
+pub const DEFAULT_REPO: &str = "FluXolo/AA-Bridge-Rust";
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ReleaseInfo {
@@ -48,18 +48,29 @@ pub fn parse_latest_release_json(
         .get("assets")
         .and_then(|v| v.as_array())
         .and_then(|assets| {
-            assets.iter().find_map(|asset| {
-                let name = asset.get("name").and_then(|v| v.as_str())?;
-                if name.ends_with(".apk") {
-                    asset
-                        .get("browser_download_url")
-                        .and_then(|v| v.as_str())
-                        .filter(|u| is_allowed_apk_url(u))
-                        .map(str::to_string)
-                } else {
-                    None
+            let mut fallback: Option<String> = None;
+            for asset in assets {
+                let Some(name) = asset.get("name").and_then(|v| v.as_str()) else {
+                    continue;
+                };
+                if !name.ends_with(".apk") {
+                    continue;
                 }
-            })
+                let Some(url) = asset
+                    .get("browser_download_url")
+                    .and_then(|v| v.as_str())
+                    .filter(|u| is_allowed_apk_url(u))
+                else {
+                    continue;
+                };
+                if name.to_ascii_lowercase().contains("universal") {
+                    return Some(url.to_string());
+                }
+                if fallback.is_none() {
+                    fallback = Some(url.to_string());
+                }
+            }
+            fallback
         });
     Ok(Some(ReleaseInfo {
         tag_name: tag_raw.to_string(),
@@ -82,22 +93,43 @@ mod tests {
     fn parses_newer_release_and_picks_apk_asset() {
         let body = r#"{
             "tag_name": "v1.4.0",
-            "html_url": "https://github.com/FluXolo/AA-Bridge/releases/tag/v1.4.0",
+            "html_url": "https://github.com/FluXolo/AA-Bridge-Rust/releases/tag/v1.4.0",
             "assets": [
-                {"name": "notes.txt", "browser_download_url": "https://github.com/FluXolo/AA-Bridge/releases/download/v1.4.0/notes.txt"},
-                {"name": "AA-Bridge-v1.4.0.apk", "browser_download_url": "https://github.com/FluXolo/AA-Bridge/releases/download/v1.4.0/AA-Bridge-v1.4.0.apk"}
+                {"name": "notes.txt", "browser_download_url": "https://github.com/FluXolo/AA-Bridge-Rust/releases/download/v1.4.0/notes.txt"},
+                {"name": "AA-Bridge-Rust-v1.4.0.apk", "browser_download_url": "https://github.com/FluXolo/AA-Bridge-Rust/releases/download/v1.4.0/AA-Bridge-Rust-v1.4.0.apk"}
             ]
         }"#;
         let info = parse_latest_release_json(body, "1.3.1").unwrap().unwrap();
         assert_eq!("Update available: v1.4.0", info.title);
         assert_eq!(
             Some(
-                "https://github.com/FluXolo/AA-Bridge/releases/download/v1.4.0/AA-Bridge-v1.4.0.apk"
+                "https://github.com/FluXolo/AA-Bridge-Rust/releases/download/v1.4.0/AA-Bridge-Rust-v1.4.0.apk"
                     .to_string()
             ),
             info.apk_url
         );
         assert!(parse_latest_release_json(body, "1.4.0").unwrap().is_none());
+    }
+
+    #[test]
+    fn prefers_universal_apk_when_multiple_abi_apks_exist() {
+        let body = r#"{
+            "tag_name": "v2.0.0",
+            "html_url": "https://github.com/FluXolo/AA-Bridge-Rust/releases/tag/v2.0.0",
+            "assets": [
+                {"name": "AA-Bridge-Rust-v2.0.0-arm64-v8a.apk", "browser_download_url": "https://github.com/FluXolo/AA-Bridge-Rust/releases/download/v2.0.0/AA-Bridge-Rust-v2.0.0-arm64-v8a.apk"},
+                {"name": "AA-Bridge-Rust-v2.0.0-universal.apk", "browser_download_url": "https://github.com/FluXolo/AA-Bridge-Rust/releases/download/v2.0.0/AA-Bridge-Rust-v2.0.0-universal.apk"},
+                {"name": "AA-Bridge-Rust-v2.0.0-x86_64.apk", "browser_download_url": "https://github.com/FluXolo/AA-Bridge-Rust/releases/download/v2.0.0/AA-Bridge-Rust-v2.0.0-x86_64.apk"}
+            ]
+        }"#;
+        let info = parse_latest_release_json(body, "1.3.1").unwrap().unwrap();
+        assert_eq!(
+            Some(
+                "https://github.com/FluXolo/AA-Bridge-Rust/releases/download/v2.0.0/AA-Bridge-Rust-v2.0.0-universal.apk"
+                    .to_string()
+            ),
+            info.apk_url
+        );
     }
 
     #[test]
@@ -107,7 +139,7 @@ mod tests {
 
         let untrusted_apk = r#"{
             "tag_name":"v1.4.0",
-            "html_url":"https://github.com/FluXolo/AA-Bridge/releases/tag/v1.4.0",
+            "html_url":"https://github.com/FluXolo/AA-Bridge-Rust/releases/tag/v1.4.0",
             "assets":[{"name":"bad.apk","browser_download_url":"https://evil.com/bad.apk"}]
         }"#;
         let info = parse_latest_release_json(untrusted_apk, "1.3.1")

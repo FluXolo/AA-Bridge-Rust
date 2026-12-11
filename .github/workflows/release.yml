@@ -1,11 +1,12 @@
 name: Release
-# Pushing a tag like v1.4.0 builds the APK and publishes it as a GitHub release,
+# Pushing a tag like v2.0.0 builds the APKs and publishes them as a GitHub release,
 # with .github/RELEASE_NOTES.md from the tagged commit as the description.
 run-name: Release ${{ github.ref_name }}
 
 on:
   push:
     tags: ["v*"]
+  workflow_dispatch:
 
 permissions:
   contents: write
@@ -57,17 +58,42 @@ jobs:
         working-directory: rust
         run: cargo ndk -t arm64-v8a -t armeabi-v7a -t x86_64 -o ../app/src/main/jniLibs build --release -p aabridge-jni
 
-      - name: Build APK and run unit tests
+      - name: Configure release signing (if secret provided)
+        env:
+          RELEASE_KEYSTORE_BASE64: ${{ secrets.RELEASE_KEYSTORE_BASE64 }}
+          RELEASE_KEYSTORE_PASSWORD: ${{ secrets.RELEASE_KEYSTORE_PASSWORD }}
+          RELEASE_KEY_ALIAS: ${{ secrets.RELEASE_KEY_ALIAS }}
+          RELEASE_KEY_PASSWORD: ${{ secrets.RELEASE_KEY_PASSWORD }}
+        run: |
+          if [ -n "$RELEASE_KEYSTORE_BASE64" ]; then
+            echo "$RELEASE_KEYSTORE_BASE64" | base64 -d > app/release.keystore
+            cat > keystore.properties <<EOF
+          storeFile=release.keystore
+          storePassword=$RELEASE_KEYSTORE_PASSWORD
+          keyAlias=$RELEASE_KEY_ALIAS
+          keyPassword=$RELEASE_KEY_PASSWORD
+          EOF
+          fi
+
+      - name: Run unit tests and build release APKs
         run: |
           chmod +x gradlew
-          ./gradlew assembleDebug testDebugUnitTest --no-daemon
+          ./gradlew testDebugUnitTest assembleRelease --no-daemon
 
-      - name: Name the APK after the release
-        run: cp app/build/outputs/apk/debug/app-debug.apk "AA-Bridge-${{ github.ref_name }}.apk"
+      - name: Collect and checksum release APKs
+        run: |
+          cp app/build/outputs/apk/release/app-universal-release.apk "AA-Bridge-Rust-${{ github.ref_name }}-universal.apk"
+          cp app/build/outputs/apk/release/app-arm64-v8a-release.apk "AA-Bridge-Rust-${{ github.ref_name }}-arm64-v8a.apk"
+          cp app/build/outputs/apk/release/app-x86_64-release.apk "AA-Bridge-Rust-${{ github.ref_name }}-x86_64.apk"
+          sha256sum AA-Bridge-Rust-${{ github.ref_name }}-*.apk > SHA256SUMS.txt
 
       - name: Publish the release
         uses: softprops/action-gh-release@v2
         with:
-          name: AA Bridge ${{ github.ref_name }}
+          name: AA Bridge Rust ${{ github.ref_name }}
           body_path: .github/RELEASE_NOTES.md
-          files: AA-Bridge-${{ github.ref_name }}.apk
+          files: |
+            AA-Bridge-Rust-${{ github.ref_name }}-universal.apk
+            AA-Bridge-Rust-${{ github.ref_name }}-arm64-v8a.apk
+            AA-Bridge-Rust-${{ github.ref_name }}-x86_64.apk
+            SHA256SUMS.txt

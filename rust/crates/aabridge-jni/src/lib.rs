@@ -148,9 +148,9 @@ mod tests {
 
         let rel_body = r#"{
             "tag_name": "v2.0.0",
-            "html_url": "https://github.com/FluXolo/AA-Bridge/releases/tag/v2.0.0",
+            "html_url": "https://github.com/FluXolo/AA-Bridge-Rust/releases/tag/v2.0.0",
             "assets": [
-                {"name": "AA-Bridge.apk", "browser_download_url": "https://github.com/FluXolo/AA-Bridge/releases/download/v2.0.0/AA-Bridge.apk"}
+                {"name": "AA-Bridge-Rust-v2.0.0-universal.apk", "browser_download_url": "https://github.com/FluXolo/AA-Bridge-Rust/releases/download/v2.0.0/AA-Bridge-Rust-v2.0.0-universal.apk"}
             ]
         }"#;
         let rel_json = parse_release_dto(rel_body, "1.3.1").unwrap();
@@ -159,7 +159,7 @@ mod tests {
         assert_eq!(rel_dto.version, "2.0.0");
         assert_eq!(
             rel_dto.apk_url.as_deref(),
-            Some("https://github.com/FluXolo/AA-Bridge/releases/download/v2.0.0/AA-Bridge.apk")
+            Some("https://github.com/FluXolo/AA-Bridge-Rust/releases/download/v2.0.0/AA-Bridge-Rust-v2.0.0-universal.apk")
         );
 
         assert!(is_loopback_host("127.0.0.1"));
