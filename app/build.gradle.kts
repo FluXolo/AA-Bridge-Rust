@@ -20,11 +20,11 @@ android {
     compileSdk = 34
 
     defaultConfig {
-        applicationId = "io.github.alimorgaan.aabridge"
+        applicationId = "io.github.fluxolo.rustaabridge"
         minSdk = 29
         targetSdk = 34
-        versionCode = 9
-        versionName = "2.0.0"
+        versionCode = 10
+        versionName = "2.1.0"
         buildConfigField("String", "GIT_SHA", "\"${gitSha()}\"")
     }
 
@@ -102,6 +102,9 @@ dependencies {
     implementation("androidx.compose.material3:material3")
     implementation("androidx.compose.ui:ui-tooling-preview")
     implementation("androidx.activity:activity-compose:1.9.0")
+    // Shizuku: opt-in head unit server auto-start/stop & verified GitHub updates. Pinned.
+    implementation("dev.rikka.shizuku:api:13.1.5")
+    implementation("dev.rikka.shizuku:provider:13.1.5")
     debugImplementation("androidx.compose.ui:ui-tooling")
 
     testImplementation("junit:junit:4.13.2")

@@ -15,12 +15,11 @@ pub struct ReleaseInfo {
 }
 
 pub fn is_allowed_release_page_url(url: &str) -> bool {
-    url.starts_with("https://github.com/")
+    url.starts_with("https://github.com/FluXolo/AA-Bridge-Rust/releases/")
 }
 
 pub fn is_allowed_apk_url(url: &str) -> bool {
-    url.starts_with("https://github.com/")
-        || url.starts_with("https://objects.githubusercontent.com/")
+    url.starts_with("https://github.com/FluXolo/AA-Bridge-Rust/releases/download/")
 }
 
 pub fn parse_latest_release_json(
@@ -133,14 +132,20 @@ mod tests {
     }
 
     #[test]
-    fn rejects_non_github_or_cleartext_urls() {
+    fn rejects_non_github_other_repos_or_cleartext_urls() {
         let untrusted_html = r#"{"tag_name":"v1.4.0","html_url":"http://evil.com/r","assets":[]}"#;
         assert!(parse_latest_release_json(untrusted_html, "1.3.1").is_err());
+
+        let other_repo_html = r#"{"tag_name":"v2.1.0","html_url":"https://github.com/other/repo/releases/tag/v2.1.0","assets":[]}"#;
+        assert!(parse_latest_release_json(other_repo_html, "1.3.1").is_err());
 
         let untrusted_apk = r#"{
             "tag_name":"v1.4.0",
             "html_url":"https://github.com/FluXolo/AA-Bridge-Rust/releases/tag/v1.4.0",
-            "assets":[{"name":"bad.apk","browser_download_url":"https://evil.com/bad.apk"}]
+            "assets":[
+                {"name":"bad.apk","browser_download_url":"https://evil.com/bad.apk"},
+                {"name":"other.apk","browser_download_url":"https://github.com/other/repo/releases/download/v2.1.0/bad.apk"}
+            ]
         }"#;
         let info = parse_latest_release_json(untrusted_apk, "1.3.1")
             .unwrap()

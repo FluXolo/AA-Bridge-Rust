@@ -440,7 +440,8 @@ impl MirrorStream for QdVideoStream {
         };
         let q = t.queue.lock().unwrap_or_else(|e| e.into_inner());
         q.items
-            .front()
+            .iter()
+            .find(|i| i.video)
             .map_or(0, |i| i.at.elapsed().as_millis() as i64)
     }
 
@@ -1173,11 +1174,11 @@ impl QdTransport {
                     interval: s.interval,
                 });
             }
-            let fps_v = if s.fps > 0 { s.fps } else { 24 };
+            let fps_v = if s.fps > 0 { s.fps } else { 30 };
             let br_v = if s.bit_rate > 0 {
                 s.bit_rate
             } else {
-                4_000_000
+                8_000_000
             };
             let msg = format!(
                 "QD video: {}x{} fps={} bitRate={} (car asked fps={} bitRate={} interval={} type={})",

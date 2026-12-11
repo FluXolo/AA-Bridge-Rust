@@ -25,7 +25,6 @@ pub enum CarScreen {
     Starting = 1,
     NotResponding = 2,
     Closed = 3,
-    Support = 4,
 }
 
 impl CarScreen {
@@ -35,7 +34,6 @@ impl CarScreen {
             1 => Some(Self::Starting),
             2 => Some(Self::NotResponding),
             3 => Some(Self::Closed),
-            4 => Some(Self::Support),
             _ => None,
         }
     }
@@ -72,7 +70,7 @@ impl CarScreenInfo {
 
 /// Pure policy: automatic reopens must not undo an unplug or a deliberate exit.
 pub fn may_auto_open_aa(released: bool, screen: CarScreen) -> bool {
-    !released && screen != CarScreen::Closed && screen != CarScreen::Support
+    !released && screen != CarScreen::Closed
 }
 
 /// Pure policy: a still screen is fine while AA answers pings; 90s video silence is a freeze.
@@ -170,9 +168,9 @@ pub struct CarSession {
 }
 
 impl CarSession {
-    const MAX_PULL_QUEUE: usize = 2;
+    const MAX_PULL_QUEUE: usize = 1;
     const ENCODER_STALL_MS: u64 = 200;
-    const MAX_PUSH_LAG_MS: i64 = 150;
+    const MAX_PUSH_LAG_MS: i64 = 80;
 
     pub fn new(device: DeviceInfo, callbacks: Arc<dyn CarSessionCallbacks>) -> Arc<Self> {
         Arc::new_cyclic(|weak| Self {
@@ -542,10 +540,13 @@ impl MirrorHost for CarSession {
         } else {
             30
         };
-        let bit_rate = if config.bit_rate > 0 {
+        let user_br = self.callbacks.video_bitrate_kbps().max(0) * 1000;
+        let bit_rate = if user_br > 0 {
+            user_br
+        } else if config.bit_rate > 0 {
             config.bit_rate
         } else {
-            self.callbacks.video_bitrate_kbps() * 1000
+            8_000_000
         };
         let ew = config.encode_width();
         let eh = config.encode_height();
@@ -741,7 +742,6 @@ mod tests {
     fn released_or_closed_never_reopens_by_itself() {
         assert!(!may_auto_open_aa(true, CarScreen::Starting));
         assert!(!may_auto_open_aa(false, CarScreen::Closed));
-        assert!(!may_auto_open_aa(false, CarScreen::Support));
         assert!(may_auto_open_aa(false, CarScreen::Starting));
     }
 

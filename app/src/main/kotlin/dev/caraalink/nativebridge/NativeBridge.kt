@@ -78,14 +78,8 @@ object NativeBridge {
     @JvmStatic external fun carbitReconnectDelayMs(attempt: Int): Long
     @JvmStatic external fun videoDpiAuto(width: Int, height: Int): Int
     @JvmStatic external fun isNightMode(lat: Double, lon: Double, epochMillis: Long): Boolean
-    @JvmStatic external fun supportInEgypt(simCountry: String?, networkCountry: String?, timezoneId: String): Boolean
-    @JvmStatic external fun supportIsDue(
-        helped: Boolean,
-        supported: Boolean,
-        lastShownAt: Long,
-        nowMs: Long,
-        intervalMs: Long,
-    ): Boolean
+    @JvmStatic external fun inspectHeadUnitUiJson(xml: String, guessByPosition: Boolean): String
+    @JvmStatic external fun isAllowedUpdateUrl(url: String): Boolean
     @JvmStatic external fun isUpdateAvailable(latestVersion: String, currentVersion: String): Boolean
     @JvmStatic external fun parseLatestReleaseJson(json: String, currentVersion: String): String?
     @JvmStatic external fun computeAaDisplayLayout(

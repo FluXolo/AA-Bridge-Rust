@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="app_name" translatable="false">AA Bridge</string>
+    <string name="app_name" translatable="false">rustAAbridge</string>
 
     <string name="car_waiting_title">Start Android Auto on your phone</string>
     <string name="car_waiting_body">Open Android Auto, tap ⋮, then Start head unit server.</string>
@@ -31,7 +31,7 @@
     <string name="home_choose_car">Choose another car</string>
     <string name="home_found_nearby">Found %1$s nearby</string>
     <string name="home_wifi_off_title">Turn on Wi-Fi</string>
-    <string name="home_wifi_off_body">AA Bridge needs Wi-Fi on to reach your car. You don\'t have to join a network.</string>
+    <string name="home_wifi_off_body">rustAAbridge needs Wi-Fi on to reach your car. You don\'t have to join a network.</string>
     <string name="home_wifi_settings">Wi-Fi settings</string>
     <string name="home_disconnect">Disconnect</string>
     <string name="home_send_logs">Send logs</string>
@@ -50,6 +50,7 @@
     <string name="help">Help</string>
     <string name="setup_title">Let\'s set it up</string>
     <string name="setup_subtitle">One time, about 2 minutes.</string>
+    <string name="setup_skip">Skip</string>
     <string name="setup_perm_title">Allow notifications, location and microphone</string>
     <string name="setup_perm_body">Notifications tell you when Android Auto needs a tap. Location sets night mode. The microphone is for voice.</string>
     <string name="setup_perm_button">Allow</string>
@@ -59,27 +60,46 @@
     <string name="setup_server_title">Start Android Auto\'s server</string>
     <string name="setup_server_body">Tap ⋮, then Start head unit server.</string>
     <string name="setup_car_title">Connect to your car</string>
-    <string name="setup_car_body">Plug in, then choose AA Bridge and Always. Or connect without a cable.</string>
+    <string name="setup_car_body">Plug in, then choose rustAAbridge and Always. Or connect without a cable.</string>
     <string name="nearby_title">Nearby cars</string>
     <string name="nearby_looking">Looking for your car…</string>
     <string name="nearby_tap">Tap to connect</string>
     <string name="nearby_your_car">Your car</string>
     <string name="nearby_hint">Not listed? Make sure the car screen is on and showing the phone-link page.</string>
     <string name="nearby_permission_title">Allow Nearby devices</string>
-    <string name="nearby_permission_body">AA Bridge needs Nearby devices to find your car.</string>
+    <string name="nearby_permission_body">rustAAbridge needs Nearby devices to find your car.</string>
     <string name="settings_wireless_car">Wireless car</string>
     <string name="settings_forget">Forget</string>
     <string name="settings_updates">Check for updates</string>
     <string name="settings_about">About</string>
     <string name="settings_advanced">Advanced</string>
+    <string name="settings_shizuku_title">Auto-start Android Auto (Shizuku)</string>
+    <string name="settings_shizuku_off">Off — tap to start/stop AA &amp; install verified updates via Shizuku</string>
+    <string name="settings_shizuku_ready">Ready — starts/stops AA &amp; installs verified GitHub updates</string>
+    <string name="settings_shizuku_needs_perm">Shizuku needs permission — tap to grant</string>
+    <string name="settings_shizuku_not_running">Shizuku isn\'t running — start it in the Shizuku app</string>
+    <string name="settings_shizuku_too_old">Update Shizuku to v11 or newer</string>
+    <string name="settings_shizuku_no_aa">Android Auto isn\'t installed</string>
+    <string name="home_shizuku_grant">Shizuku needs permission — tap to allow</string>
+    <string name="home_shizuku_not_running">Shizuku not running — open Shizuku</string>
+    <string name="home_shizuku_ready">Shizuku ready · Auto-start active</string>
+    <string name="home_shizuku_off">Shizuku auto-start is off · Tap to enable</string>
+    <string name="settings_startup_message">Car startup message</string>
+    <string name="settings_startup_message_empty">Default (Starting Android Auto…)</string>
+    <string name="settings_startup_message_hint">Message shown on car screen while starting</string>
+    <string name="settings_auto_minimize">Auto-minimize when streaming</string>
+    <string name="settings_auto_minimize_summary">Move rustAAbridge to the background once Android Auto starts</string>
+    <string name="save">Save</string>
+    <string name="cancel">Cancel</string>
+    <string name="clear">Clear</string>
     <string name="help_blank_q">The car screen shows nothing</string>
     <string name="help_blank_a">Check the USB cable, then make sure Android Auto\'s server is running: open Android Auto, tap ⋮, Start head unit server.</string>
     <string name="help_tap_q">Android Auto needs a tap</string>
     <string name="help_tap_a">Android Auto\'s server stops when your phone restarts. Tap the notification, then ⋮ → Start head unit server.</string>
     <string name="help_ask_q">My phone asks which app to open</string>
-    <string name="help_ask_a">Choose AA Bridge, then Always. It won\'t ask again.</string>
+    <string name="help_ask_a">Choose rustAAbridge, then Always. It won\'t ask again.</string>
     <string name="help_setup_again">Run setup again</string>
-    <string name="made_by">Made by Ali Morgan</string>
+    <string name="made_by">Made by Fluxolo</string>
     <string name="about_credit">Based on CarAALink by JObersi10</string>
     <string name="about_license">Free and open source, GPL-3.0</string>
     <string name="about_source">Source code</string>
@@ -90,7 +110,7 @@
     <string name="fgs_stop">Stop</string>
     <string name="fgs_connected_wireless">Connected wirelessly to %1$s</string>
     <string name="fgs_reconnecting_wireless">Reconnecting to %1$s…</string>
-    <string name="wireless_open_to_reconnect">Open AA Bridge to reconnect to %1$s</string>
+    <string name="wireless_open_to_reconnect">Open rustAAbridge to reconnect to %1$s</string>
     <string name="ring_ready">Ready</string>
     <string name="ring_searching">Searching</string>
     <string name="ring_connecting">Connecting</string>
@@ -103,19 +123,4 @@
     <string name="tile_link">Link</string>
     <string name="link_wireless_short">Wireless</string>
     <string name="link_cable_short">Cable</string>
-
-    <!-- Support ask: Arabic on every phone, so these have no translations. -->
-    <string name="support_if_helped" translatable="false">لو الابلكيشن ساعدك واستفدت بيه</string>
-    <string name="support_popup_body" translatable="false">أنا علي، اللي عامل AA Bridge، وهيفضل مجاني. تقدر تدعمه بتمن فنجان قهوة، مثلاً 50 أو 100 جنيه، أو بأي مبلغ يريحك. ومفيش أي إلزام، ودعوة حلوة منك تفرق معايا زيها زي أي مبلغ.</string>
-    <string name="support_action" translatable="false">ادعم AA Bridge</string>
-    <string name="support_not_now" translatable="false">مش دلوقتي</string>
-    <string name="support_already" translatable="false">دعمت قبل كده</string>
-    <string name="support_thanks" translatable="false">شكرًا إنك دعمت AA Bridge.</string>
-    <string name="support_banner" translatable="false">لو الابلكيشن ساعدك، ادعمه بتمن فنجان قهوة</string>
-    <string name="support_instapay" translatable="false">InstaPay (داخل مصر)</string>
-    <string name="support_paypal" translatable="false">PayPal (خارج مصر)</string>
-    <string name="support_not_in_egypt" translatable="false">مش في مصر؟</string>
-    <string name="support_in_egypt" translatable="false">في مصر؟</string>
-    <string name="car_support_line" translatable="false">ادعمه بتمن فنجان قهوة، مثلاً 50 أو 100 جنيه</string>
-    <string name="car_support_open_aa" translatable="false">افتح Android Auto</string>
 </resources>

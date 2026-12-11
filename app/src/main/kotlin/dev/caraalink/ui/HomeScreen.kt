@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.systemBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
@@ -31,6 +32,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -48,9 +50,11 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.repeatOnLifecycle
 import dev.caraalink.R
 import dev.caraalink.aa.AndroidAutoServer
+import dev.caraalink.aa.HeadUnitAutoStart
 import dev.caraalink.connection.CarLink
 import dev.caraalink.connection.ConnectionSnapshot
 import dev.caraalink.connection.ConnectionStateHolder
@@ -63,6 +67,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import rikka.shizuku.Shizuku
 
 private const val SERVER_POLL_MS = 2_000L
 
@@ -126,7 +131,7 @@ private fun stopLink(context: Context) {
 }
 
 @Composable
-fun HomeScreen(onOpenSettings: () -> Unit, onOpenNearby: () -> Unit, showSupportBanner: Boolean, onOpenSupport: () -> Unit) {
+fun HomeScreen(onOpenSettings: () -> Unit, onOpenNearby: () -> Unit) {
     val context = LocalContext.current
     val serverRunning = rememberServerRunning()
     val connection = rememberConnection()
@@ -135,6 +140,22 @@ fun HomeScreen(onOpenSettings: () -> Unit, onOpenNearby: () -> Unit, showSupport
     val searchName = carToRetry(connection, AppSettings.wirelessCar(context))?.name
     val carName = connection.carName ?: searchName ?: stringResource(R.string.state_connected)
     val alert = state == HomeState.NEEDS_TAP || state == HomeState.NOT_FOUND || state == HomeState.WIFI_OFF
+
+    var shizukuTick by remember { mutableIntStateOf(0) }
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, ev ->
+            if (ev == Lifecycle.Event.ON_RESUME) shizukuTick++
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        val permListener = Shizuku.OnRequestPermissionResultListener { _, _ -> shizukuTick++ }
+        runCatching { Shizuku.addRequestPermissionResultListener(permListener) }
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+            runCatching { Shizuku.removeRequestPermissionResultListener(permListener) }
+        }
+    }
+    val shizukuStatus = remember(shizukuTick) { HeadUnitAutoStart.status(context) }
 
     Column(
         Modifier
@@ -149,7 +170,31 @@ fun HomeScreen(onOpenSettings: () -> Unit, onOpenNearby: () -> Unit, showSupport
             .systemBarsPadding(),
     ) {
         DashTopBar(onOpenSettings)
-        if (showSupportBanner) SupportBanner(onOpenSupport, Modifier.padding(horizontal = 20.dp, vertical = 8.dp))
+        ShizukuStatusCard(
+            status = shizukuStatus,
+            onClick = {
+                when (shizukuStatus) {
+                    HeadUnitAutoStart.Status.OFF -> {
+                        AppSettings.setShizukuAutoStart(context, true)
+                        HeadUnitAutoStart.requestPermission()
+                        shizukuTick++
+                    }
+                    HeadUnitAutoStart.Status.NEEDS_PERMISSION -> {
+                        HeadUnitAutoStart.requestPermission()
+                        shizukuTick++
+                    }
+                    HeadUnitAutoStart.Status.SHIZUKU_NOT_RUNNING,
+                    HeadUnitAutoStart.Status.SHIZUKU_TOO_OLD -> {
+                        context.packageManager.getLaunchIntentForPackage("moe.shizuku.privileged.api")?.let {
+                            context.startActivity(it.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                        } ?: onOpenSettings()
+                    }
+                    HeadUnitAutoStart.Status.READY,
+                    HeadUnitAutoStart.Status.NO_ANDROID_AUTO -> onOpenSettings()
+                }
+            },
+            modifier = Modifier.padding(horizontal = 20.dp, vertical = 6.dp),
+        )
         Column(
             Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 24.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
@@ -281,5 +326,44 @@ private fun SuggestionTile(name: String, onClick: () -> Unit) {
         Icon(painterResource(R.drawable.ic_car), contentDescription = null, tint = Dash.Teal)
         Spacer(Modifier.width(12.dp))
         Text(stringResource(R.string.home_found_nearby, name), color = Dash.Text, style = MaterialTheme.typography.bodyLarge)
+    }
+}
+
+@Composable
+private fun ShizukuStatusCard(
+    status: HeadUnitAutoStart.Status,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val isAlert = status == HeadUnitAutoStart.Status.NEEDS_PERMISSION ||
+        status == HeadUnitAutoStart.Status.SHIZUKU_NOT_RUNNING ||
+        status == HeadUnitAutoStart.Status.SHIZUKU_TOO_OLD
+    val isReady = status == HeadUnitAutoStart.Status.READY
+    val accent = when {
+        isAlert -> Dash.Amber
+        isReady -> Dash.Teal
+        else -> Dash.Muted
+    }
+    val textRes = when (status) {
+        HeadUnitAutoStart.Status.OFF -> R.string.home_shizuku_off
+        HeadUnitAutoStart.Status.NEEDS_PERMISSION -> R.string.home_shizuku_grant
+        HeadUnitAutoStart.Status.SHIZUKU_NOT_RUNNING -> R.string.home_shizuku_not_running
+        HeadUnitAutoStart.Status.SHIZUKU_TOO_OLD -> R.string.settings_shizuku_too_old
+        HeadUnitAutoStart.Status.NO_ANDROID_AUTO -> R.string.settings_shizuku_no_aa
+        HeadUnitAutoStart.Status.READY -> R.string.home_shizuku_ready
+    }
+    Row(
+        modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(14.dp))
+            .background(Dash.Tile)
+            .border(1.dp, accent.copy(alpha = if (isAlert || isReady) 0.55f else 0.25f), RoundedCornerShape(14.dp))
+            .clickable(onClick = onClick)
+            .padding(horizontal = 14.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Icon(painterResource(R.drawable.ic_server), contentDescription = null, tint = accent, modifier = Modifier.size(18.dp))
+        Spacer(Modifier.width(10.dp))
+        Text(stringResource(textRes), color = if (isAlert || isReady) Dash.Text else Dash.Muted, style = MaterialTheme.typography.bodyMedium)
     }
 }

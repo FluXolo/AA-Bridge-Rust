@@ -3,6 +3,7 @@
 use std::collections::{HashMap, VecDeque};
 use std::io::{self, Read, Write};
 use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU64, Ordering};
+use std::sync::mpsc::{self, Sender};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -28,13 +29,19 @@ pub const CMD_WRTE: i32 = cmd_tag(b"WRTE");
 #[derive(Debug, Clone)]
 pub struct QueuedChunk {
     pub bytes: Vec<u8>,
+    pub frame_id: u64,
     pub at: Instant,
 }
 
 impl QueuedChunk {
     pub fn new(bytes: Vec<u8>) -> Self {
+        Self::with_frame(bytes, 0)
+    }
+
+    pub fn with_frame(bytes: Vec<u8>, frame_id: u64) -> Self {
         Self {
             bytes,
+            frame_id,
             at: Instant::now(),
         }
     }
@@ -46,6 +53,8 @@ impl QueuedChunk {
 
 struct AdbStreamInner {
     queue: VecDeque<QueuedChunk>,
+    next_frame_id: u64,
+    active_frame_id: Option<u64>,
     can_send: bool,
     closed: bool,
 }
@@ -68,8 +77,10 @@ impl AdbStream {
                 return;
             }
             let Some(c) = g.queue.pop_front() else {
+                g.active_frame_id = None;
                 return;
             };
+            g.active_frame_id = Some(c.frame_id);
             g.can_send = false;
             c.bytes
         };
@@ -124,8 +135,11 @@ impl MirrorStream for AdbStream {
             .unwrap_or(4096);
         {
             let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+            g.next_frame_id += 1;
+            let frame_id = g.next_frame_id;
             for chunk in data.chunks(max_data) {
-                g.queue.push_back(QueuedChunk::new(chunk.to_vec()));
+                g.queue
+                    .push_back(QueuedChunk::with_frame(chunk.to_vec(), frame_id));
             }
         }
         self.pump();
@@ -138,16 +152,24 @@ impl MirrorStream for AdbStream {
 
     fn clear_backlog(&self) {
         let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-        g.queue.clear();
+        if let Some(active) = g.active_frame_id {
+            g.queue.retain(|c| c.frame_id == active);
+        } else {
+            g.queue.clear();
+        }
     }
 }
 
+type AdbPacketItem = ([u8; 24], Vec<u8>);
+
 struct AdbTransportInner {
     running: AtomicBool,
+    skip_checksum: AtomicBool,
     streams: Mutex<HashMap<i32, Arc<AdbStream>>>,
     next_local_id: AtomicI32,
     max_data: AtomicI32,
     writer: Mutex<Option<Box<dyn Write + Send>>>,
+    send_tx: Mutex<Option<Sender<AdbPacketItem>>>,
     reader_drop: Mutex<Option<Box<dyn FnOnce() + Send>>>,
     log: Box<dyn Fn(&str) + Send + Sync>,
     handler_for: StreamRouter,
@@ -157,27 +179,54 @@ struct AdbTransportInner {
 
 impl AdbTransportInner {
     fn send_packet(&self, cmd: i32, arg0: i32, arg1: i32, payload: &[u8]) {
-        let header = build_adb_header(cmd, arg0, arg1, payload);
-        let res = {
-            let mut w_guard = self.writer.lock().unwrap_or_else(|e| e.into_inner());
-            let Some(w) = w_guard.as_mut() else {
-                return;
-            };
-            w.write_all(&header)
-                .and_then(|_| {
-                    if payload.is_empty() {
-                        Ok(())
-                    } else {
-                        w.write_all(payload)
-                    }
-                })
-                .and_then(|_| w.flush())
-        };
-        if let Err(e) = res {
-            let msg = format!("write failed: {e}");
-            (self.log)(&msg);
-            self.stop(&msg);
+        let skip = self.skip_checksum.load(Ordering::SeqCst);
+        let header = build_adb_header_with_checksum(cmd, arg0, arg1, payload, skip);
+        let tx = self
+            .send_tx
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        if let Some(tx) = tx {
+            if tx.send((header, payload.to_vec())).is_err() {
+                self.stop("write failed: writer channel closed");
+            }
         }
+    }
+
+    fn start_writer_thread(self: &Arc<Self>) -> bool {
+        let writer_opt = self.writer.lock().unwrap_or_else(|e| e.into_inner()).take();
+        let Some(mut writer) = writer_opt else {
+            return false;
+        };
+        let (tx, rx) = mpsc::channel::<AdbPacketItem>();
+        *self.send_tx.lock().unwrap_or_else(|e| e.into_inner()) = Some(tx);
+        let inner_w = Arc::clone(self);
+        let _ = std::thread::Builder::new()
+            .name("AdbTransport-writer".to_string())
+            .spawn(move || {
+                while let Ok((header, payload)) = rx.recv() {
+                    if !inner_w.running.load(Ordering::SeqCst) {
+                        break;
+                    }
+                    let res = writer
+                        .write_all(&header)
+                        .and_then(|_| {
+                            if payload.is_empty() {
+                                Ok(())
+                            } else {
+                                writer.write_all(&payload)
+                            }
+                        })
+                        .and_then(|_| writer.flush());
+                    if let Err(e) = res {
+                        let msg = format!("write failed: {e}");
+                        (inner_w.log)(&msg);
+                        inner_w.stop(&msg);
+                        break;
+                    }
+                }
+            });
+        true
     }
 
     fn stop(&self, reason: &str) {
@@ -194,6 +243,7 @@ impl AdbTransportInner {
         for s in all {
             s.closed_by_remote();
         }
+        *self.send_tx.lock().unwrap_or_else(|e| e.into_inner()) = None;
         *self.writer.lock().unwrap_or_else(|e| e.into_inner()) = None;
         if let Some(drop_fn) = self
             .reader_drop
@@ -242,6 +292,7 @@ impl AdbTransportInner {
                 let is_new = (arg0 == VERSION || arg0 == VERSION_SKIP_CHECKSUM) && arg1 != 0x1000;
                 let max_data = if is_new { arg1 } else { 4096 };
                 self.max_data.store(max_data, Ordering::SeqCst);
+                self.skip_checksum.store(is_new, Ordering::SeqCst);
                 (self.log)(&format!(
                     "CNXN from head unit v=0x{:x} maxdata={arg1} '{}'",
                     arg0 as u32,
@@ -285,6 +336,8 @@ impl AdbTransportInner {
                     handler: Arc::clone(&handler),
                     inner: Mutex::new(AdbStreamInner {
                         queue: VecDeque::new(),
+                        next_frame_id: 0,
+                        active_frame_id: None,
                         can_send: true,
                         closed: false,
                     }),
@@ -375,10 +428,12 @@ impl AdbTransport {
         Arc::new(Self {
             inner: Arc::new(AdbTransportInner {
                 running: AtomicBool::new(false),
+                skip_checksum: AtomicBool::new(false),
                 streams: Mutex::new(HashMap::new()),
                 next_local_id: AtomicI32::new(1),
                 max_data: AtomicI32::new(4096),
                 writer: Mutex::new(Some(writer)),
+                send_tx: Mutex::new(None),
                 reader_drop: Mutex::new(None),
                 log,
                 handler_for,
@@ -422,6 +477,10 @@ impl AdbTransport {
                 }
                 if !inner.send_zero_kick() {
                     inner.stop("write failed: device not responding after zero kick retries");
+                    return;
+                }
+                if !inner.start_writer_thread() {
+                    inner.stop("missing writer");
                     return;
                 }
                 let Some(mut rd) = reader.take() else {
@@ -472,8 +531,18 @@ impl CarTransport for AdbTransport {
     }
 }
 
-pub fn build_adb_header(cmd: i32, arg0: i32, arg1: i32, payload: &[u8]) -> [u8; 24] {
-    let checksum: i32 = payload.iter().map(|&b| b as i32).sum();
+pub fn build_adb_header_with_checksum(
+    cmd: i32,
+    arg0: i32,
+    arg1: i32,
+    payload: &[u8],
+    skip_checksum: bool,
+) -> [u8; 24] {
+    let checksum: i32 = if skip_checksum {
+        0
+    } else {
+        payload.iter().map(|&b| b as i32).sum()
+    };
     let magic = cmd ^ -1;
     let mut h = [0u8; 24];
     h[0..4].copy_from_slice(&cmd.to_le_bytes());
@@ -483,6 +552,10 @@ pub fn build_adb_header(cmd: i32, arg0: i32, arg1: i32, payload: &[u8]) -> [u8; 
     h[16..20].copy_from_slice(&checksum.to_le_bytes());
     h[20..24].copy_from_slice(&magic.to_le_bytes());
     h
+}
+
+pub fn build_adb_header(cmd: i32, arg0: i32, arg1: i32, payload: &[u8]) -> [u8; 24] {
+    build_adb_header_with_checksum(cmd, arg0, arg1, payload, false)
 }
 
 pub fn header_magic_valid(b: &[u8]) -> bool {
@@ -785,5 +858,79 @@ mod tests {
         fn on_data(&self, stream: &dyn MirrorStream, data: &[u8]) {
             stream.write(data);
         }
+    }
+
+    #[test]
+    fn clear_backlog_preserves_in_flight_frame_chunks() {
+        let (in_tx, in_rx) = mpsc::channel();
+        let (out_tx, out_rx) = mpsc::channel();
+        let transport = AdbTransport::with_options(
+            Box::new(PipeReader(in_rx, Vec::new())),
+            Box::new(PipeWriter(out_tx)),
+            Box::new(|_| {}),
+            Box::new(|svc| {
+                if svc == "tcp:10920" {
+                    Some(Arc::new(EchoHandler))
+                } else {
+                    None
+                }
+            }),
+            Box::new(|_| {}),
+            true,
+        );
+        transport.start();
+
+        let _kick = out_rx.recv_timeout(Duration::from_secs(2)).unwrap();
+        in_tx
+            .send(build_adb_message(
+                CMD_CNXN,
+                VERSION_SKIP_CHECKSUM,
+                4,
+                b"host::",
+            ))
+            .unwrap();
+        let _cnxn_h = out_rx.recv_timeout(Duration::from_secs(2)).unwrap();
+        let _cnxn_b = out_rx.recv_timeout(Duration::from_secs(2)).unwrap();
+
+        in_tx
+            .send(build_adb_message(CMD_OPEN, 55, 0, b"tcp:10920\0"))
+            .unwrap();
+        let okay_h = out_rx.recv_timeout(Duration::from_secs(2)).unwrap();
+        let local_id = i32::from_le_bytes(okay_h[4..8].try_into().unwrap());
+        let stream = transport.lookup_stream(local_id).unwrap();
+
+        // Write frame 1 (12 bytes -> 3 chunks of 4 bytes). Chunk 1 pumps immediately; chunks 2 & 3 stay queued.
+        stream.write(b"AAAABBBBCCCC");
+        let w1_h = out_rx.recv_timeout(Duration::from_secs(2)).unwrap();
+        let w1_b = out_rx.recv_timeout(Duration::from_secs(2)).unwrap();
+        assert_eq!(CMD_WRTE, i32::from_le_bytes(w1_h[0..4].try_into().unwrap()));
+        assert_eq!(b"AAAA", &w1_b[..]);
+
+        // Write frame 2 (8 bytes -> 2 chunks) while frame 1 is still in-flight, then clear_backlog().
+        stream.write(b"DDDDEEEE");
+        stream.clear_backlog();
+
+        // Delivering OKAYs should flush ONLY the remaining chunks of frame 1 (BBBB, CCCC), NOT frame 2!
+        in_tx
+            .send(build_adb_message(CMD_OKAY, 55, local_id, &[]))
+            .unwrap();
+        let _w2_h = out_rx.recv_timeout(Duration::from_secs(2)).unwrap();
+        let w2_b = out_rx.recv_timeout(Duration::from_secs(2)).unwrap();
+        assert_eq!(b"BBBB", &w2_b[..]);
+
+        in_tx
+            .send(build_adb_message(CMD_OKAY, 55, local_id, &[]))
+            .unwrap();
+        let _w3_h = out_rx.recv_timeout(Duration::from_secs(2)).unwrap();
+        let w3_b = out_rx.recv_timeout(Duration::from_secs(2)).unwrap();
+        assert_eq!(b"CCCC", &w3_b[..]);
+
+        in_tx
+            .send(build_adb_message(CMD_OKAY, 55, local_id, &[]))
+            .unwrap();
+        assert!(out_rx.recv_timeout(Duration::from_millis(120)).is_err());
+
+        drop(in_tx);
+        transport.stop("done");
     }
 }

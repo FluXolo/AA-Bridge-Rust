@@ -13,13 +13,13 @@ use bridge_core::app_state::{
 };
 use bridge_core::connection_state::{CarLink, ConnectionPhase, ConnectionSnapshot, WirelessPhase};
 use bridge_core::display_math::{compute_aa_display_layout, map_aa_touch};
+use bridge_core::head_unit_ui::inspect_head_unit_ui;
 use bridge_core::link_policy::{
     after_failed_attempt, carbit_reconnect_delay_ms, is_transport_io_failure,
     qd_reconnect_delay_ms, should_stop_on_error,
 };
 use bridge_core::settings::{video_dpi_auto, CarProfiles};
-use bridge_core::support::{in_egypt, is_due};
-use bridge_core::update::{is_update_available, parse_latest_release_json};
+use bridge_core::update::{is_allowed_apk_url, is_update_available, parse_latest_release_json};
 use carlink_proto::car_session::{
     aa_stalled, is_listening, lost_server, may_auto_open_aa, CarScreen, CarScreenInfo,
 };
@@ -149,7 +149,7 @@ pub struct ServiceDiscoveryConfigDto {
 }
 
 fn default_display_name() -> String {
-    "AA Bridge".to_string()
+    "rustAAbridge".to_string()
 }
 
 pub(crate) fn resolution_from_protocol_value(val: i32) -> AaResolution {
@@ -377,39 +377,31 @@ pub extern "system" fn Java_dev_caraalink_nativebridge_NativeBridge_isNightMode<
 }
 
 #[no_mangle]
-pub extern "system" fn Java_dev_caraalink_nativebridge_NativeBridge_supportInEgypt<'local>(
+pub extern "system" fn Java_dev_caraalink_nativebridge_NativeBridge_inspectHeadUnitUiJson<
+    'local,
+>(
     mut env: JNIEnv<'local>,
     _class: JClass<'local>,
-    sim_country: JString<'local>,
-    network_country: JString<'local>,
-    timezone_id: JString<'local>,
-) -> jboolean {
-    catch_or(0, || {
-        let sim = jstr_to_string(&mut env, &sim_country);
-        let net = jstr_to_string(&mut env, &network_country);
-        let tz = jstr_to_string_or_empty(&mut env, &timezone_id);
-        to_jboolean(in_egypt(sim.as_deref(), net.as_deref(), &tz))
+    xml: JString<'local>,
+    guess_by_position: jboolean,
+) -> jstring {
+    catch_or(ptr::null_mut(), || {
+        let raw_xml = jstr_to_string_or_empty(&mut env, &xml);
+        let decision = inspect_head_unit_ui(&raw_xml, guess_by_position != 0);
+        let json = serde_json::to_string(&decision).unwrap_or_else(|_| "{}".to_string());
+        string_to_jstr(&mut env, &json)
     })
 }
 
 #[no_mangle]
-pub extern "system" fn Java_dev_caraalink_nativebridge_NativeBridge_supportIsDue<'local>(
-    _env: JNIEnv<'local>,
+pub extern "system" fn Java_dev_caraalink_nativebridge_NativeBridge_isAllowedUpdateUrl<'local>(
+    mut env: JNIEnv<'local>,
     _class: JClass<'local>,
-    helped: jboolean,
-    supported: jboolean,
-    last_shown_at: jlong,
-    now_ms: jlong,
-    interval_ms: jlong,
+    url: JString<'local>,
 ) -> jboolean {
     catch_or(0, || {
-        to_jboolean(is_due(
-            helped != 0,
-            supported != 0,
-            last_shown_at,
-            now_ms,
-            interval_ms,
-        ))
+        let s = jstr_to_string_or_empty(&mut env, &url);
+        to_jboolean(is_allowed_apk_url(&s))
     })
 }
 

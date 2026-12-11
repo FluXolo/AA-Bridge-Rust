@@ -1,12 +1,12 @@
 <p align="center">
-  <img src="docs/logo.svg" alt="AA Bridge Rust" width="480" />
+  <img src="docs/logo.svg" alt="rustAAbridge" width="480" />
 </p>
 
-# AA Bridge (Rust)
+# rustAAbridge
 
-**AA Bridge (Rust)** (`FluXolo/AA-Bridge-Rust`) is a Rust-core rebuild of [Trabiz0/AA-Bridge](https://github.com/Trabiz0/AA-Bridge). All core protocols, transports, session state machines, link policies, display/touch math, and diagnostics run in Rust (`rust/`) via JNI (`libaabridge.so`), paired with a thin Kotlin Android shell (`app/`).
+**rustAAbridge** (`FluXolo/AA-Bridge-Rust`, Android package `io.github.fluxolo.rustaabridge`) is a Rust-core rebuild by **Fluxolo** based on [CarAALink](https://github.com/JObersi10/CarAALink) and [AA-Bridge](https://github.com/Trabiz0/AA-Bridge). All core protocols, transports, session state machines, Shizuku UI verification, and diagnostics run in Rust (`rust/`) via JNI (`libaabridge.so`), paired with a thin Kotlin Android shell (`app/`).
 
-AA Bridge brings Android Auto to cars whose screen only supports CarbitLink (also called EasyConnection) or QDLink phone mirroring.
+rustAAbridge brings Android Auto to cars whose screen only supports CarbitLink (also called EasyConnection) or QDLink phone mirroring.
 
 The app runs on your phone. It starts a local Android Auto session and sends it to the car, over a USB cable or wirelessly over Wi-Fi Direct. Touches on the car screen go back to Android Auto.
 
@@ -62,7 +62,8 @@ The app walks you through this the first time:
 ## Every drive
 
 - **Cable:** plug in. Android Auto opens on the car screen by itself.
-- **Wireless:** open AA Bridge. It finds your car and connects. You can close the app after that.
+- **Wireless:** open rustAAbridge. It finds your car and connects, and can auto-minimize once streaming starts.
+- **Optional Shizuku automation:** enable in **Settings → Auto-start Android Auto (Shizuku)** to start Android Auto's head unit server automatically on connect, stop it on disconnect, and install verified updates from `FluXolo/AA-Bridge-Rust`.
 
 Plugging in the cable while connected wirelessly switches over without restarting Android Auto. Music, navigation voice and calls play through the phone's Bluetooth to the car, so keep the phone paired with the car.
 
@@ -101,10 +102,10 @@ Release builds are signed with `keystore.properties` (`storeFile`, `storePasswor
 
 ## Credits
 
-Forked and rebuilt in Rust from [Trabiz0/AA-Bridge](https://github.com/Trabiz0/AA-Bridge) by Ali Morgan, which is based on [CarAALink](https://github.com/JObersi10/CarAALink) by JObersi10. The Android Auto head unit certificate comes from aasdk, see [PROVENANCE.md](app/src/main/assets/aa/PROVENANCE.md).
+Built by **Fluxolo** with a Rust core, forked from [Trabiz0/AA-Bridge](https://github.com/Trabiz0/AA-Bridge), which is based on [CarAALink](https://github.com/JObersi10/CarAALink) by JObersi10. The Android Auto head unit certificate comes from aasdk, see [PROVENANCE.md](app/src/main/assets/aa/PROVENANCE.md).
 
 ## License
 
 GPL-3.0, see [LICENSE](LICENSE).
 
-Android Auto is a trademark of Google LLC. AA Bridge is not affiliated with Google or the makers of CarbitLink or QDLink.
+Android Auto is a trademark of Google LLC. rustAAbridge is not affiliated with Google or the makers of CarbitLink or QDLink.

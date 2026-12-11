@@ -147,20 +147,26 @@ mod tests {
         assert_eq!(layout, layout_round);
 
         let rel_body = r#"{
-            "tag_name": "v2.0.0",
-            "html_url": "https://github.com/FluXolo/AA-Bridge-Rust/releases/tag/v2.0.0",
+            "tag_name": "v2.1.0",
+            "html_url": "https://github.com/FluXolo/AA-Bridge-Rust/releases/tag/v2.1.0",
             "assets": [
-                {"name": "AA-Bridge-Rust-v2.0.0-universal.apk", "browser_download_url": "https://github.com/FluXolo/AA-Bridge-Rust/releases/download/v2.0.0/AA-Bridge-Rust-v2.0.0-universal.apk"}
+                {"name": "rustAAbridge-v2.1.0-universal.apk", "browser_download_url": "https://github.com/FluXolo/AA-Bridge-Rust/releases/download/v2.1.0/rustAAbridge-v2.1.0-universal.apk"}
             ]
         }"#;
-        let rel_json = parse_release_dto(rel_body, "1.3.1").unwrap();
+        let rel_json = parse_release_dto(rel_body, "2.0.0").unwrap();
         let rel_dto: ReleaseInfoDto = serde_json::from_str(&rel_json).unwrap();
-        assert_eq!(rel_dto.tag_name, "v2.0.0");
-        assert_eq!(rel_dto.version, "2.0.0");
+        assert_eq!(rel_dto.tag_name, "v2.1.0");
+        assert_eq!(rel_dto.version, "2.1.0");
         assert_eq!(
             rel_dto.apk_url.as_deref(),
-            Some("https://github.com/FluXolo/AA-Bridge-Rust/releases/download/v2.0.0/AA-Bridge-Rust-v2.0.0-universal.apk")
+            Some("https://github.com/FluXolo/AA-Bridge-Rust/releases/download/v2.1.0/rustAAbridge-v2.1.0-universal.apk")
         );
+
+        let ui_xml = r#"<hierarchy><node text="Start head unit server" content-desc="" package="com.google.android.projection.gearhead" clickable="true" bounds="[100,200][500,300]" /></hierarchy>"#;
+        let dec = bridge_core::head_unit_ui::inspect_head_unit_ui(ui_xml, false);
+        assert!(dec.aa_in_front);
+        assert_eq!("tap_start", dec.action);
+        assert_eq!((300, 250), (dec.tap_x, dec.tap_y));
 
         assert!(is_loopback_host("127.0.0.1"));
         assert!(is_loopback_host("::1"));

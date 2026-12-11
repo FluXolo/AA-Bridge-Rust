@@ -12,7 +12,7 @@ class CarHelloTest {
         val server = ServerSocket(0)
         thread(isDaemon = true) { runCatching { server.accept() } }
         val start = System.currentTimeMillis()
-        assertFalse(CarHello.send("127.0.0.1", null, "io.github.alimorgaan.aabridge", server.localPort))
+        assertFalse(CarHello.send("127.0.0.1", null, "io.github.fluxolo.rustaabridge", server.localPort))
         assertTrue("took ${System.currentTimeMillis() - start} ms", System.currentTimeMillis() - start < 8_000)
         server.close()
     }

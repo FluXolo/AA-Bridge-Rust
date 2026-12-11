@@ -55,9 +55,9 @@ class AaCarPresentation(
         val root = FrameLayout(context).apply { setBackgroundColor(Color.BLACK) }
         val area = FrameLayout(context)
         val texture = TextureView(context)
-        // The handshake can take a while; say so until the first frame lands instead of showing black.
+        val customStartup = dev.caraalink.settings.AppSettings.carStartupMessage(context).trim()
         val starting = TextView(context).apply {
-            setText(dev.caraalink.R.string.car_starting)
+            if (customStartup.isNotEmpty()) text = customStartup else setText(dev.caraalink.R.string.car_starting)
             textSize = 24f
             setTextColor(Color.WHITE)
             gravity = Gravity.CENTER
@@ -90,7 +90,7 @@ class AaCarPresentation(
                 MotionEvent.ACTION_UP, MotionEvent.ACTION_POINTER_UP -> 1
                 MotionEvent.ACTION_MOVE -> {
                     val now = android.os.SystemClock.uptimeMillis()
-                    if (now - lastMoveAt < 30) return@setOnTouchListener true
+                    if (now - lastMoveAt < 16) return@setOnTouchListener true
                     lastMoveAt = now
                     2
                 }

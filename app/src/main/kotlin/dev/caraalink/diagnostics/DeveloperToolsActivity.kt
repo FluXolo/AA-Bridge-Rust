@@ -59,14 +59,6 @@ class DeveloperToolsActivity : Activity() {
         root.addView(button("Connection diagnostics") {
             startActivity(Intent(this@DeveloperToolsActivity, ConnectionDiagnosticsActivity::class.java))
         })
-        root.addView(button("Reset support asks") {
-            dev.caraalink.settings.AppSettings.resetSupportAsks(this)
-            Toast.makeText(this, "Support asks reset", Toast.LENGTH_SHORT).show()
-        })
-        root.addView(button("Save car support pages") {
-            saveCarSupportPage(1024, 536, egypt = true) { saveCarSupportPage(768, 1024, egypt = true) {
-                saveCarSupportPage(1024, 536, egypt = false) { saveCarSupportPage(768, 1024, egypt = false) } } }
-        })
 
         setContentView(
             ScrollView(this).apply {
@@ -77,44 +69,9 @@ class DeveloperToolsActivity : Activity() {
 
     private fun section(text: String) = TextView(this).apply {
         this.text = text
-        setTextColor(Color.parseColor("#9AA7B2"))
+        setTextColor(Color.parseColor("#B29D9A"))
         setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
         setPadding(0, dp(16), 0, dp(8))
-    }
-
-    /** Renders the car page the way the car gets it (a private virtual display) and saves it to Downloads as a PNG. */
-    private fun saveCarSupportPage(w: Int, h: Int, egypt: Boolean, then: () -> Unit = {}) {
-        val reader = android.media.ImageReader.newInstance(w, h, android.graphics.PixelFormat.RGBA_8888, 2)
-        val dpi = (minOf(w, h) / 720f * 213).toInt()
-        val virtual = getSystemService(android.hardware.display.DisplayManager::class.java)
-            .createVirtualDisplay("car-page-preview", w, h, dpi, reader.surface, 0)
-        val page = dev.caraalink.video.CarStatusPresentation(this, virtual.display, dev.caraalink.video.CarScreen.SUPPORT, onOpenAa = {}, egypt = egypt)
-        page.show()
-        window.decorView.postDelayed({
-            val name = reader.acquireLatestImage()?.use { image ->
-                val plane = image.planes[0]
-                val padded = android.graphics.Bitmap.createBitmap(plane.rowStride / plane.pixelStride, h, android.graphics.Bitmap.Config.ARGB_8888)
-                padded.copyPixelsFromBuffer(plane.buffer)
-                savePng(android.graphics.Bitmap.createBitmap(padded, 0, 0, w, h), "AABridge-car-support-page-${if (egypt) "egypt" else "abroad"}-${w}x$h.png")
-            }
-            page.dismiss()
-            virtual.release()
-            reader.close()
-            Toast.makeText(this, name?.let { "Saved $it to Downloads" } ?: "Car page capture failed", Toast.LENGTH_LONG).show()
-            then()
-        }, 1500)
-    }
-
-    private fun savePng(bitmap: android.graphics.Bitmap, name: String): String? {
-        val values = android.content.ContentValues().apply {
-            put(android.provider.MediaStore.Downloads.DISPLAY_NAME, name)
-            put(android.provider.MediaStore.Downloads.MIME_TYPE, "image/png")
-        }
-        val uri = contentResolver.insert(android.provider.MediaStore.Downloads.EXTERNAL_CONTENT_URI, values) ?: return null
-        return runCatching {
-            contentResolver.openOutputStream(uri)?.use { bitmap.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, it) }
-            name
-        }.getOrNull()
     }
 
     private fun button(label: String, onClick: () -> Unit) = MaterialButton(
@@ -130,10 +87,10 @@ class DeveloperToolsActivity : Activity() {
             topMargin = dp(6)
         }
         cornerRadius = dp(16)
-        setTextColor(Color.parseColor("#F2F5F7"))
-        strokeColor = ColorStateList.valueOf(Color.parseColor("#2C3640"))
+        setTextColor(Color.parseColor("#F7F1F0"))
+        strokeColor = ColorStateList.valueOf(Color.parseColor("#332020"))
         strokeWidth = dp(1)
-        rippleColor = ColorStateList.valueOf(Color.parseColor("#4036C9C6"))
+        rippleColor = ColorStateList.valueOf(Color.parseColor("#40E85D3F"))
     }
 
     private fun dp(value: Int): Int =
@@ -153,7 +110,7 @@ class DeveloperToolsActivity : Activity() {
         startActivity(
             Intent.createChooser(
                 logger.shareFileIntent(file),
-                "Share AA Bridge logs",
+                "Share rustAAbridge logs",
             )
         )
     }

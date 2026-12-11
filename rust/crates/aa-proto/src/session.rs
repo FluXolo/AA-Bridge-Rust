@@ -1,6 +1,6 @@
 //! Android Auto head-unit receiver state machine (`AaSessionProbe.kt` port).
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io::{self, Cursor, Write};
 use std::net::{Shutdown, SocketAddr, TcpStream, ToSocketAddrs};
 use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
@@ -18,7 +18,13 @@ use crate::service_discovery::{AaServiceDiscovery, ServiceDiscoveryConfig};
 use crate::tls_channel::{AaTlsChannel, TlsChannelError};
 
 const SHUTDOWN_ACK_TIMEOUT_MS: u64 = 1_000;
+const SENSOR_SPEED: i64 = 3;
+const SENSOR_PARKING_BRAKE: i64 = 7;
+const SENSOR_GEAR: i64 = 8;
 const SENSOR_NIGHT_MODE: i64 = 10;
+const SENSOR_DRIVING_STATUS: i64 = 13;
+const DRIVING_STATUS_UNRESTRICTED: i32 = 0;
+const GEAR_PARK: i32 = 101;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct TouchPointer {
@@ -631,6 +637,7 @@ impl AaSession {
         let mut last_ping_sent_at = now_millis();
         let mut night_sensor_started = false;
         let mut night_sent: Option<bool> = None;
+        let mut parked_sensors_started: HashSet<i64> = HashSet::new();
         let mut phone_media_audio = false;
 
         while (self.running.load(Ordering::SeqCst) || self.draining.load(Ordering::SeqCst))
@@ -643,6 +650,9 @@ impl AaSession {
                 self.send_ping(&channel);
                 if night_sensor_started {
                     self.send_night_if_changed(&channel, &mut night_sent);
+                }
+                for &sensor_type in &parked_sensors_started {
+                    self.send_parked_sensor(&channel, sensor_type);
                 }
             }
 
@@ -668,6 +678,7 @@ impl AaSession {
                     phone_media_audio,
                     &mut night_sensor_started,
                     &mut night_sent,
+                    &mut parked_sensors_started,
                 );
                 continue;
             }
@@ -774,6 +785,7 @@ impl AaSession {
         Ok(true)
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn handle_service_message(
         self: &Arc<Self>,
         channel: &AaTlsChannel<TcpStream, TcpStream>,
@@ -782,6 +794,7 @@ impl AaSession {
         phone_media_audio: bool,
         night_sensor_started: &mut bool,
         night_sent: &mut Option<bool>,
+        parked_sensors_started: &mut HashSet<i64>,
     ) {
         let ch_id = AaFraming::control_message_id(payload);
         let ch_body = if payload.len() >= 2 {
@@ -824,7 +837,7 @@ impl AaSession {
             }
             Some(AaFraming::MSG_MEDIA_SETUP) => {
                 let max_unacked = match channel_id as i32 {
-                    AaServiceDiscovery::CHANNEL_MEDIA_SINK_VIDEO => 10,
+                    AaServiceDiscovery::CHANNEL_MEDIA_SINK_VIDEO => 4,
                     AaServiceDiscovery::CHANNEL_MEDIA_SOURCE_MICROPHONE => 1,
                     _ => 16,
                 };
@@ -1040,9 +1053,19 @@ impl AaSession {
                     &resp,
                     &|line| self.callbacks.log(line),
                 );
-                if sensor_type == Some(SENSOR_NIGHT_MODE) {
-                    *night_sensor_started = true;
-                    self.send_night_if_changed(channel, night_sent);
+                if let Some(st) = sensor_type {
+                    if matches!(
+                        st,
+                        SENSOR_SPEED | SENSOR_PARKING_BRAKE | SENSOR_GEAR | SENSOR_DRIVING_STATUS
+                    ) {
+                        parked_sensors_started.insert(st);
+                        self.callbacks
+                            .log(&format!("TX SENSOR_EVENT parked type={st}"));
+                        self.send_parked_sensor(channel, st);
+                    } else if st == SENSOR_NIGHT_MODE {
+                        *night_sensor_started = true;
+                        self.send_night_if_changed(channel, night_sent);
+                    }
                 }
             }
             _ => {}
@@ -1093,6 +1116,22 @@ impl AaSession {
         ) {
             self.callbacks
                 .log(&format!("SENSOR_EVENT send failed: {e}"));
+        }
+    }
+
+    fn send_parked_sensor(&self, channel: &AaTlsChannel<TcpStream, TcpStream>, sensor_type: i64) {
+        let Some(batch) = build_parked_sensor_batch(sensor_type) else {
+            return;
+        };
+        if let Err(e) = channel.send_channel_specific(
+            AaServiceDiscovery::CHANNEL_SENSOR as u8,
+            AaFraming::MSG_SENSOR_EVENT,
+            &batch,
+            &|line| self.callbacks.log(line),
+        ) {
+            self.callbacks.log(&format!(
+                "SENSOR_EVENT parked type={sensor_type} send failed: {e}"
+            ));
         }
     }
 
@@ -1221,6 +1260,22 @@ pub fn contains_idr(nal: &[u8]) -> bool {
         }
     }
     false
+}
+
+pub fn build_parked_sensor_batch(sensor_type: i64) -> Option<Vec<u8>> {
+    let reading = match sensor_type {
+        SENSOR_DRIVING_STATUS => ProtobufWriter::new().int(1, DRIVING_STATUS_UNRESTRICTED),
+        SENSOR_SPEED => ProtobufWriter::new().int(1, 0),
+        SENSOR_PARKING_BRAKE => ProtobufWriter::new().bool(1, true),
+        SENSOR_GEAR => ProtobufWriter::new().int(1, GEAR_PARK),
+        _ => return None,
+    }
+    .build();
+    Some(
+        ProtobufWriter::new()
+            .message(sensor_type as u32, &reading)
+            .build(),
+    )
 }
 
 fn resolve_socket_addr(host: &str, port: u16) -> io::Result<SocketAddr> {
@@ -1559,5 +1614,32 @@ mod tests {
         assert_eq!(0, frames[0].0);
         assert_eq!(1234, frames[1].0);
         assert!(contains_idr(&frames[1].1));
+    }
+
+    #[test]
+    fn parked_sensor_batch_encodes_unrestricted_parked_values() {
+        let ds = parse_fields(&build_parked_sensor_batch(SENSOR_DRIVING_STATUS).unwrap()).unwrap();
+        assert_eq!(13, ds[0].number);
+        let ds_inner = parse_fields(ds[0].bytes.as_deref().unwrap()).unwrap();
+        assert_eq!((1, 0), (ds_inner[0].number, ds_inner[0].varint));
+
+        let spd = parse_fields(&build_parked_sensor_batch(SENSOR_SPEED).unwrap()).unwrap();
+        assert_eq!(3, spd[0].number);
+        let spd_inner = parse_fields(spd[0].bytes.as_deref().unwrap()).unwrap();
+        assert_eq!((1, 0), (spd_inner[0].number, spd_inner[0].varint));
+
+        let pb = parse_fields(&build_parked_sensor_batch(SENSOR_PARKING_BRAKE).unwrap()).unwrap();
+        assert_eq!(7, pb[0].number);
+        let pb_inner = parse_fields(pb[0].bytes.as_deref().unwrap()).unwrap();
+        assert_eq!((1, 1), (pb_inner[0].number, pb_inner[0].varint));
+
+        let gear = parse_fields(&build_parked_sensor_batch(SENSOR_GEAR).unwrap()).unwrap();
+        assert_eq!(8, gear[0].number);
+        let gear_inner = parse_fields(gear[0].bytes.as_deref().unwrap()).unwrap();
+        assert_eq!(
+            (1, GEAR_PARK as u64),
+            (gear_inner[0].number, gear_inner[0].varint)
+        );
+        assert!(build_parked_sensor_batch(999).is_none());
     }
 }

@@ -26,7 +26,6 @@ class CarAALinkApplication : Application() {
         dev.caraalink.nativebridge.NativeBridge.initLogging()
         installCrashLogger()
         startSelfLogcatCapture()
-        dev.caraalink.settings.AppSettings.applyFastVideoDefaults(this)
         // Carry a previous crash's full trace into THIS launch's own log
         // file (a new file per launch -- see DiagnosticLogger.currentFile())
         // rather than leaving it stuck in whatever old file was open when it

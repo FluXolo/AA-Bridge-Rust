@@ -112,7 +112,19 @@ fun SetupScreen(onDone: () -> Unit, onOpenNearby: () -> Unit) {
 
     Surface(Modifier.fillMaxSize().dashGlow(Dash.GlowIdle), color = Color.Transparent, contentColor = Dash.Text) {
         Column(Modifier.fillMaxSize().systemBarsPadding().verticalScroll(rememberScrollState())) {
-            BrandBar()
+            Row(
+                Modifier.fillMaxWidth().padding(end = 12.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                BrandBar()
+                TextButton(onClick = {
+                    AppSettings.setSetupComplete(context, true)
+                    onDone()
+                }) {
+                    Text(stringResource(R.string.setup_skip), color = Dash.Teal, fontWeight = FontWeight.Bold)
+                }
+            }
             Column(Modifier.padding(horizontal = 24.dp)) {
                 Text(stringResource(R.string.setup_title), style = MaterialTheme.typography.headlineMedium)
                 Spacer(Modifier.height(4.dp))

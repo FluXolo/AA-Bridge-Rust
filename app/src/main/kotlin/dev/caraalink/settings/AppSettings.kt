@@ -28,19 +28,14 @@ object AppSettings {
     fun carConnectedOnce(context: Context): Boolean = prefs(context).getBoolean("car_connected_once", false)
     fun setCarConnectedOnce(context: Context) = prefs(context).edit().putBoolean("car_connected_once", true).apply()
 
-    fun supportHelped(context: Context): Boolean = prefs(context).getBoolean("support_helped", false)
-    fun setSupportHelped(context: Context) = prefs(context).edit().putBoolean("support_helped", true).apply()
-    fun supported(context: Context): Boolean = prefs(context).getBoolean("support_supported", false)
-    fun setSupported(context: Context) = prefs(context).edit().putBoolean("support_supported", true).apply()
-    fun supportPopupShownAt(context: Context): Long = prefs(context).getLong("support_popup_shown_at", 0L)
-    fun setSupportPopupShownAt(context: Context, at: Long) = prefs(context).edit().putLong("support_popup_shown_at", at).apply()
-    fun supportCarPageShownAt(context: Context): Long = prefs(context).getLong("support_car_page_shown_at", 0L)
-    fun setSupportCarPageShownAt(context: Context, at: Long) = prefs(context).edit().putLong("support_car_page_shown_at", at).apply()
+    fun shizukuAutoStart(context: Context): Boolean = prefs(context).getBoolean("shizuku_auto_start", false)
+    fun setShizukuAutoStart(context: Context, value: Boolean) = prefs(context).edit().putBoolean("shizuku_auto_start", value).apply()
 
-    /** Developer tools: as if Android Auto just worked and no ask was ever shown. */
-    fun resetSupportAsks(context: Context) = prefs(context).edit()
-        .putBoolean("support_helped", true).putBoolean("support_supported", false)
-        .putLong("support_popup_shown_at", 0L).putLong("support_car_page_shown_at", 0L).apply()
+    fun carStartupMessage(context: Context): String = prefs(context).getString("car_startup_message", "") ?: ""
+    fun setCarStartupMessage(context: Context, value: String) = prefs(context).edit().putString("car_startup_message", value).apply()
+
+    fun autoMinimizeOnStream(context: Context): Boolean = prefs(context).getBoolean("auto_minimize_on_stream", true)
+    fun setAutoMinimizeOnStream(context: Context, value: Boolean) = prefs(context).edit().putBoolean("auto_minimize_on_stream", value).apply()
 
     fun wirelessCar(context: Context): RememberedCar? {
         val p = prefs(context)
@@ -80,10 +75,10 @@ object AppSettings {
         }
 
     fun frameRate(context: Context): Int =
-        prefs(context).getString("video_frame_rate", "30")?.toIntOrNull() ?: 30
+        prefs(context).getString("video_frame_rate", "60")?.toIntOrNull() ?: 60
 
     fun videoBitrateKbps(context: Context): Int =
-        prefs(context).getString("video_bitrate_kbps", "6000")?.toIntOrNull() ?: 6000
+        prefs(context).getString("video_bitrate_kbps", "8000")?.toIntOrNull() ?: 8000
 
     /**
      * Auto-detect replicates the exact formula CarDisplay.attach() already
@@ -154,15 +149,7 @@ object AppSettings {
      * Custom resolution still wins outright when it's set.
      */
     fun videoDownscale720p(context: Context): Boolean =
-        prefs(context).getBoolean("video_downscale_720p", true)
-
-    /** Moves every install once onto 720p at 30 fps, which tested much faster than 1080p at 60. */
-    fun applyFastVideoDefaults(context: Context) {
-        val p = prefs(context)
-        if (p.getBoolean("fast_video_defaults", false)) return
-        p.edit().putBoolean("video_downscale_720p", true).putString("video_frame_rate", "30")
-            .putBoolean("fast_video_defaults", true).apply()
-    }
+        prefs(context).getBoolean("video_downscale_720p", false)
 
     /**
      * AA only offers 9 fixed resolutions (see AaServiceDiscovery), none of

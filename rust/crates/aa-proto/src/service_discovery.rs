@@ -95,7 +95,7 @@ impl Default for ServiceDiscoveryConfig {
             touch_height: 720,
             width_margin: 0,
             height_margin: 0,
-            display_name: "AA Bridge".to_string(),
+            display_name: "rustAAbridge".to_string(),
             driver_position: AaServiceDiscovery::DRIVER_POSITION_LEFT,
             phone_media_audio: false,
         }
@@ -139,6 +139,9 @@ impl AaServiceDiscovery {
     pub const DRIVER_POSITION_LEFT: i32 = 0;
 
     pub const SENSOR_LOCATION: i32 = 1;
+    pub const SENSOR_SPEED: i32 = 3;
+    pub const SENSOR_PARKING_BRAKE: i32 = 7;
+    pub const SENSOR_GEAR: i32 = 8;
     pub const SENSOR_NIGHT_MODE: i32 = 10;
     pub const SENSOR_DRIVING_STATUS_DATA: i32 = 13;
 
@@ -227,7 +230,7 @@ impl AaServiceDiscovery {
             touch_height: (resolution.height() - height_margin).max(1),
             width_margin,
             height_margin,
-            display_name: "AA Bridge".to_string(),
+            display_name: "rustAAbridge".to_string(),
             driver_position: Self::DRIVER_POSITION_LEFT,
             phone_media_audio: input.phone_media_audio,
         }
@@ -330,12 +333,12 @@ impl AaServiceDiscovery {
         let connection_config = ProtobufWriter::new().message(1, &ping).build();
 
         let head_unit_info = ProtobufWriter::new()
-            .string(1, "AA Bridge")
+            .string(1, "rustAAbridge")
             .string(2, "Universal")
             .string(3, "2026")
-            .string(4, "caraalink")
-            .string(5, "AA Bridge")
-            .string(6, "AA Bridge")
+            .string(4, "rustaabridge")
+            .string(5, "rustAAbridge")
+            .string(6, "rustAAbridge")
             .string(7, "1")
             .string(8, "0.1.0")
             .build();
@@ -347,6 +350,14 @@ impl AaServiceDiscovery {
                     .int(1, Self::SENSOR_DRIVING_STATUS_DATA)
                     .build(),
             )
+            .message(1, &ProtobufWriter::new().int(1, Self::SENSOR_SPEED).build())
+            .message(
+                1,
+                &ProtobufWriter::new()
+                    .int(1, Self::SENSOR_PARKING_BRAKE)
+                    .build(),
+            )
+            .message(1, &ProtobufWriter::new().int(1, Self::SENSOR_GEAR).build())
             .message(
                 1,
                 &ProtobufWriter::new().int(1, Self::SENSOR_LOCATION).build(),
@@ -518,5 +529,52 @@ mod tests {
     fn unknown_car_dimensions_means_no_crop() {
         let (wm, hm) = AaServiceDiscovery::auto_margin(AaResolution::R1920X1080, 0, 0);
         assert_eq!((0, 0), (wm, hm));
+    }
+
+    #[test]
+    fn service_discovery_advertises_parked_sensors() {
+        let cfg = ServiceDiscoveryConfig::default();
+        let response = parse_fields(&AaServiceDiscovery::build(&cfg)).unwrap();
+        let sensor_svc = response
+            .iter()
+            .filter(|f| f.number == 1)
+            .map(|f| parse_fields(f.bytes.as_deref().unwrap()).unwrap())
+            .find(|svc| {
+                svc.iter()
+                    .any(|f| f.number == 1 && f.varint == AaServiceDiscovery::CHANNEL_SENSOR as u64)
+            })
+            .unwrap();
+        let sensors_msg = parse_fields(
+            sensor_svc
+                .iter()
+                .find(|f| f.number == 2)
+                .unwrap()
+                .bytes
+                .as_deref()
+                .unwrap(),
+        )
+        .unwrap();
+        let types: Vec<i32> = sensors_msg
+            .iter()
+            .filter(|f| f.number == 1)
+            .filter_map(|f| parse_fields(f.bytes.as_deref()?).ok())
+            .filter_map(|fs| {
+                fs.into_iter()
+                    .find(|f| f.number == 1)
+                    .map(|f| f.varint as i32)
+            })
+            .collect();
+        for expected in [
+            AaServiceDiscovery::SENSOR_DRIVING_STATUS_DATA,
+            AaServiceDiscovery::SENSOR_SPEED,
+            AaServiceDiscovery::SENSOR_PARKING_BRAKE,
+            AaServiceDiscovery::SENSOR_GEAR,
+            AaServiceDiscovery::SENSOR_NIGHT_MODE,
+        ] {
+            assert!(
+                types.contains(&expected),
+                "missing sensor {expected} in {types:?}"
+            );
+        }
     }
 }

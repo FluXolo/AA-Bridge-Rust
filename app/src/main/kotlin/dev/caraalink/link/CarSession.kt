@@ -31,7 +31,6 @@ class CarSession(
     private val context: Context,
     private val accessory: UsbAccessory?,
     private val keepAndroidAuto: Boolean = false,
-    private val showSupportPage: Boolean = false,
     private val onEnded: (String) -> Unit,
 ) {
 
@@ -59,7 +58,6 @@ class CarSession(
     private val main = android.os.Handler(android.os.Looper.getMainLooper())
     private val aaWatchdog = android.os.Handler(android.os.Looper.getMainLooper())
     private var watchdogRestartStreak = 0
-    private var helpedMarked = false
     private var inactiveSince = 0L
     private var statsAt = Triple(0L, 0L, 0L)
 
@@ -136,13 +134,7 @@ class CarSession(
                     display.attach(enc.inputSurface, width, height)
                     if (!autoLaunchedAa) {
                         autoLaunchedAa = true
-                        if (showSupportPage && !AppSettings.supported(context)) {
-                            logger.log("showing the monthly support page before Android Auto")
-                            AppSettings.setSupportCarPageShownAt(context, System.currentTimeMillis())
-                            display.showStatus(CarScreen.SUPPORT)
-                        } else {
-                            openAndroidAuto()
-                        }
+                        openAndroidAuto()
                     }
                 }
 
@@ -213,7 +205,9 @@ class CarSession(
             nativeHandle = 0L
             return false
         }
+        dev.caraalink.aa.HeadUnitAutoStart.carConnected(this)
         if (!NativeBridge.carSessionStartCable(handle, isQd, fd)) {
+            dev.caraalink.aa.HeadUnitAutoStart.carGone(context, this, stopServer = false)
             NativeBridge.carSessionDestroy(handle)
             nativeHandle = 0L
             return false
@@ -226,6 +220,7 @@ class CarSession(
         val handle = createNativeSession()
         if (handle == 0L) return
         nativeHandle = handle
+        dev.caraalink.aa.HeadUnitAutoStart.carConnected(this)
         NativeBridge.carSessionStartWireless(handle)
     }
 
@@ -258,6 +253,7 @@ class CarSession(
         pollThread = null
         AndroidAutoServer.cancelNeedsTap(context)
         AaReconnectBus.onVideoSettingsChanged = null
+        dev.caraalink.aa.HeadUnitAutoStart.carGone(context, this, stopServer = !keepAndroidAuto)
         if (!keepAndroidAuto) AaSessionProbe.active?.stop()
         aaDecoder?.stop()
         aaDecoder = null
@@ -288,18 +284,22 @@ class CarSession(
         display.showStatus(CarScreen.STARTING)
         logger.log("openAndroidAuto: checking 127.0.0.1:5277 before starting")
         Thread({
+            var startedViaShizuku = false
             if (!AndroidAutoServer.isRunning()) {
-                logger.log("openAndroidAuto: server not listening -- waiting for the driver to start it")
-                openingAa = false
-                main.post {
-                    if (released) return@post
-                    display.showStatus(CarScreen.WAITING)
-                    AndroidAutoServer.notifyNeedsTap(context)
-                    startServerPoll(SERVER_POLL_MS)
+                startedViaShizuku = dev.caraalink.aa.HeadUnitAutoStart.start(context)
+                if (!startedViaShizuku && !AndroidAutoServer.isRunning()) {
+                    logger.log("openAndroidAuto: server not listening -- waiting for driver or unlock")
+                    openingAa = false
+                    main.post {
+                        if (released) return@post
+                        display.showStatus(CarScreen.WAITING)
+                        AndroidAutoServer.notifyNeedsTap(context)
+                        startServerPoll(SERVER_POLL_MS)
+                    }
+                    return@Thread
                 }
-                return@Thread
             }
-            Thread.sleep(2000)
+            Thread.sleep(if (startedViaShizuku) 500 else 2000)
             if (!mayAutoOpenAa(released, display.screen)) {
                 logger.log("openAndroidAuto: unplugged or closed while starting -- not opening")
                 openingAa = false
@@ -370,10 +370,6 @@ class CarSession(
         override fun run() {
             logStats()
             val probe = AaSessionProbe.active
-            if (!helpedMarked && display.mode == CarDisplay.Mode.AA && probe?.hasReceivedVideo == true) {
-                helpedMarked = true
-                AppSettings.setSupportHelped(context)
-            }
             if (display.mode == CarDisplay.Mode.AA) {
                 if (probe == null) {
                     logger.log("AA watchdog: session ended on its own -- showing Closed")

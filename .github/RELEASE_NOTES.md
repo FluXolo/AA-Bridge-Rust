@@ -1,26 +1,28 @@
-# AA Bridge Rust v2.0.0
+# rustAAbridge v2.1.0
 
-Rebuilt from `Trabiz0/AA-Bridge` with the core protocol, transport, session, and diagnostic engine rewritten in Rust.
+Built by **Fluxolo** with a Rust core (`aa-proto`, `carlink-proto`, `bridge-core`, `aabridge-jni`) and a Rust-red Android shell (`io.github.fluxolo.rustaabridge`).
 
 ## What's New
 
-- **Rust Core Architecture (`libaabridge.so` via JNI):**
-  - `aa-proto`: Android Auto framing, protobuf helpers, identity/X.509 v1 certificate handling, TLS channel (`rustls`), night mode, service discovery, and full `AaSession` state machine.
-  - `carlink-proto`: CarbitLink (`PXC`), QDLink, ADB transport, `CarHello`, Wi-Fi Direct nearby discovery, mirror routing, socket transport, and `CarSession`.
-  - `bridge-core`: App/connection state tracking, display/touch coordinate math, link policy, rotating diagnostic logs + zip export, and release update checker.
-  - `aabridge-jni`: Panic-safe JNI bridge (`dev.caraalink.nativebridge.NativeBridge`) serving a thin Android Kotlin/Compose shell.
-- **Security Audit & Hardening:**
-  - Verified zero Shizuku, root (`su`), or accessibility service usage.
-  - Enforced HTTPS GitHub-only allowlisting (`https://github.com/` and `https://objects.githubusercontent.com/`) for release pages and APK downloads.
-  - Set `android:usesCleartextTraffic="false"` in `AndroidManifest.xml`.
-  - Restricted Android Auto TLS connections to loopback addresses (`127.0.0.1` / `::1` / `localhost`).
-  - Properly escaped JSON strings in `CarHello` packets and verified `DownloadManager.STATUS_SUCCESSFUL` before launching the installer.
+- **Wired (USB) Latency & Pixelation Fixes:**
+  - Fixed mid-frame H.264 stream corruption in `AdbStream::clear_backlog()` so in-flight video frames finish cleanly instead of leaving partial chunks that pixelate the car decoder.
+  - Moved USB ADB packet writes onto a dedicated writer thread (`AdbTransport-writer`), skipping per-chunk checksums when `VERSION_SKIP_CHECKSUM` is negotiated.
+  - Tightened queuing (`MAX_PULL_QUEUE = 1`, `MAX_PUSH_LAG_MS = 80`), reduced AA video buffering (`max_unacked = 4`), dropped touch move throttle to 16 ms (60 Hz), configured 2s keyframes with zero B-frames (`VBR`), and defaulted to **1080p @ 60 fps / 8 Mbps** (ignoring low car USB bitrate caps).
+- **Parked Driving Status (No Lockouts While Parked):**
+  - Advertises and reports `DRIVING_STATUS_UNRESTRICTED`, speed `0`, `GEAR_PARK`, and parking brake on so Android Auto does not block typing/search while parked.
+- **Opt-In Shizuku Integration (Off by Default):**
+  - Automatically starts Android Auto's head unit server when plugged in / connected and stops it 5 seconds after disconnecting.
+  - Supports silent verified updates from `FluXolo/AA-Bridge-Rust` GitHub releases (verified by repo URL allowlist, package ID, newer `versionCode`, and SHA-256 signing certificate match).
+  - UI tree parsing runs in Rust (`bridge_core::head_unit_ui`) and Shizuku commands use allowlisted system binaries only (no shell).
+- **UX & Complete Rebrand to rustAAbridge:**
+  - Rust-red launcher icon and dark ember UI theme, **Made by Fluxolo**, all donation popups and third-party payment links removed.
+  - New **Skip** button on first-time setup, **one-tap Shizuku status card** on Home, **custom car startup message** setting, and **auto-minimize when streaming**.
 
 ## Downloads
 
-- **`AA-Bridge-Rust-v2.0.0-universal.apk`** — Universal APK (`arm64-v8a`, `armeabi-v7a`, `x86_64`); works on all supported Android devices.
-- **`AA-Bridge-Rust-v2.0.0-arm64-v8a.apk`** — Smaller build for 64-bit ARM (`v8a`) phones.
-- **`AA-Bridge-Rust-v2.0.0-x86_64.apk`** — Smaller build for 64-bit x86 (`x64`) devices/emulators.
+- **`rustAAbridge-v2.1.0-universal.apk`** — Universal APK (`arm64-v8a`, `armeabi-v7a`, `x86_64`); works on all supported Android devices.
+- **`rustAAbridge-v2.1.0-arm64-v8a.apk`** — Smaller build for 64-bit ARM (`v8a`) phones.
+- **`rustAAbridge-v2.1.0-x86_64.apk`** — Smaller build for 64-bit x86 (`x64`) devices/emulators.
 - **`SHA256SUMS.txt`** — SHA-256 checksums for verification.
 
-If you have the upstream AA Bridge installed with a different signing key, uninstall it first before installing this release.
+> Note: The package ID changed to `io.github.fluxolo.rustaabridge`, so this installs cleanly alongside or after uninstalling previous `AA Bridge` builds.

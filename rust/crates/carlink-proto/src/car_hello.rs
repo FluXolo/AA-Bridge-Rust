@@ -76,8 +76,8 @@ mod tests {
 
     #[test]
     fn packet_matches_carbitlink_header() {
-        let body = r#"{"phoneType":"Android","packageName":"io.github.alimorgaan.aabridge"}"#;
-        let p = CarHello::packet("io.github.alimorgaan.aabridge");
+        let body = r#"{"phoneType":"Android","packageName":"io.github.fluxolo.rustaabridge"}"#;
+        let p = CarHello::packet("io.github.fluxolo.rustaabridge");
         assert_eq!(0x7000_0010, i32::from_le_bytes(p[0..4].try_into().unwrap()));
         assert_eq!(
             (16 + body.len()) as i32,
@@ -112,7 +112,7 @@ mod tests {
         assert!(!CarHello::send(
             "127.0.0.1",
             None,
-            "io.github.alimorgaan.aabridge",
+            "io.github.fluxolo.rustaabridge",
             port
         ));
         assert!(start.elapsed().as_millis() < 8_000);
