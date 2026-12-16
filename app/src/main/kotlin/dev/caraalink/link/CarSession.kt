@@ -291,14 +291,6 @@ class CarSession(
 
     fun startWireless() {
         features.start()
-        val earlyCarId = "${acc.manufacturer}:${acc.model}"
-        val earlyName = dev.caraalink.settings.CarProfiles.resolveDisplayName(
-            context, earlyCarId, acc.manufacturer, acc.model, "${acc.manufacturer} ${acc.model}",
-        )
-        if (AppSettings.autoApplyCarProfile(context)) {
-            val applied = dev.caraalink.settings.CarProfiles.autoApplyForCar(context, earlyCarId, earlyName)
-            if (applied != null) logger.log("Early-applied car profile '$applied' for '$earlyName'")
-        }
         val handle = createNativeSession()
         if (handle == 0L) return
         nativeHandle = handle
@@ -308,14 +300,6 @@ class CarSession(
 
     fun startWirelessQd() {
         features.start()
-        val earlyCarId = "${acc.manufacturer}:${acc.model}"
-        val earlyName = dev.caraalink.settings.CarProfiles.resolveDisplayName(
-            context, earlyCarId, acc.manufacturer, acc.model, "${acc.manufacturer} ${acc.model}",
-        )
-        if (AppSettings.autoApplyCarProfile(context)) {
-            val applied = dev.caraalink.settings.CarProfiles.autoApplyForCar(context, earlyCarId, earlyName)
-            if (applied != null) logger.log("Early-applied car profile '$applied' for '$earlyName'")
-        }
         val handle = createNativeSession()
         if (handle == 0L) return
         nativeHandle = handle
