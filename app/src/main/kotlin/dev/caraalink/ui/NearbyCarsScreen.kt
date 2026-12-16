@@ -104,6 +104,16 @@ fun NearbyCarsScreen(onBack: () -> Unit, onConnecting: () -> Unit) {
 
     SubScreen(stringResource(R.string.nearby_title), onBack) {
         Column(Modifier.padding(horizontal = 16.dp)) {
+            NoticeCard(
+                title = stringResource(R.string.nearby_qd_card_title),
+                body = stringResource(R.string.nearby_qd_card_body),
+                button = stringResource(R.string.nearby_qd_start),
+                secondaryButton = stringResource(R.string.nearby_qd_hotspot),
+                onSecondaryClick = { openHotspotSettings(context) },
+            ) {
+                startWirelessQd(context)
+                onConnecting()
+            }
             when {
                 !granted -> NoticeCard(
                     title = stringResource(R.string.nearby_permission_title),
@@ -191,15 +201,28 @@ private fun NearbyRow(device: NearbyDevice, note: String, glow: Boolean, enabled
 }
 
 @Composable
-private fun NoticeCard(title: String, body: String, button: String, amber: Boolean = false, onClick: () -> Unit) {
+private fun NoticeCard(
+    title: String,
+    body: String,
+    button: String,
+    amber: Boolean = false,
+    secondaryButton: String? = null,
+    onSecondaryClick: (() -> Unit)? = null,
+    onClick: () -> Unit,
+) {
     val shape = RoundedCornerShape(18.dp)
     Column(
         Modifier.fillMaxWidth().padding(vertical = 8.dp).clip(shape).background(Dash.Tile).border(1.dp, Dash.TileBorder, shape).padding(20.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
     ) {
-        Text(title, color = Dash.Text, style = MaterialTheme.typography.titleMedium)
+        Text(title, color = Dash.Text, style = MaterialTheme.typography.titleMedium, modifier = Modifier.fillMaxWidth())
         Spacer(Modifier.height(6.dp))
-        Text(body, color = Dash.Muted, style = MaterialTheme.typography.bodyMedium)
+        Text(body, color = Dash.Muted, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.fillMaxWidth())
         Spacer(Modifier.height(16.dp))
         if (amber) AmberButton(button, onClick) else GlowButton(button, onClick)
+        if (secondaryButton != null && onSecondaryClick != null) {
+            Spacer(Modifier.height(4.dp))
+            DashLink(secondaryButton, onSecondaryClick)
+        }
     }
 }

@@ -8,7 +8,7 @@
 
 rustAAbridge brings Android Auto to cars whose screen only supports CarbitLink (also called EasyConnection) or QDLink phone mirroring.
 
-The app runs on your phone. It starts a local Android Auto session and sends it to the car, over a USB cable or wirelessly over Wi-Fi Direct. Touches on the car screen go back to Android Auto.
+The app runs on your phone. It starts a local Android Auto session and sends it to the car, over a USB cable or wirelessly (both **QDLink 2.4 GHz Wi-Fi / Hotspot** and **CarbitLink Wi-Fi Direct**). Touches and hardware Back/media keys on the car screen go back to Android Auto.
 
 <p align="center">
   <img src="docs/screenshots/android-auto-starting.webp" alt="Android Auto starting on the screen of a 2026 Geely Emgrand" width="640" />
@@ -61,9 +61,14 @@ The app walks you through this the first time:
 
 ## Every drive
 
+- **Wireless (QDLink 2.4 GHz Wi-Fi — Geely Emgrand & Neusoft):**
+  1. Set your phone's hotspot to **2.4 GHz band** (most Geely head units do not see 5 GHz hotspots) and turn it on.
+  2. Connect your car's Wi-Fi to your phone's hotspot, and force-stop the stock QDLink phone app if installed (it occupies UDP port `18463`).
+  3. Tap **Start QDLink 2.4 GHz Wi-Fi** on Home (or enable **Auto-connect on car Bluetooth** in Settings) and open **QDLink** on your car screen.
+- **Wireless (CarbitLink Wi-Fi Direct):** open rustAAbridge, choose **Nearby cars**, and tap your car.
 - **Cable:** plug in. Android Auto opens on the car screen by itself.
-- **Wireless:** open rustAAbridge. It finds your car and connects, and can auto-minimize once streaming starts.
 - **Optional Shizuku automation:** enable in **Settings → Auto-start Android Auto (Shizuku)** to start Android Auto's head unit server automatically on connect, stop it on disconnect, and install verified updates from `FluXolo/AA-Bridge-Rust`.
+- **Parked mode, Day/Night, Adaptive Bitrate & Per-Car Naming:** customize everything from the thumb-friendly bottom **Settings** bar.
 
 Plugging in the cable while connected wirelessly switches over without restarting Android Auto. Music, navigation voice and calls play through the phone's Bluetooth to the car, so keep the phone paired with the car.
 
@@ -77,7 +82,9 @@ Plugging in the cable while connected wirelessly switches over without restartin
 ## Known limits
 
 - Android Auto's developer mode is not an official feature, so an Android Auto update can break it.
-- QDLink cars work over cable only.
+- Stock QDLink mobile app must be force-stopped or uninstalled when using Wireless QDLink so UDP port `18463` is free.
+
+See [docs/RELEASE_SIGNING.md](docs/RELEASE_SIGNING.md) for generating your own private signing key.
 
 ## Building
 

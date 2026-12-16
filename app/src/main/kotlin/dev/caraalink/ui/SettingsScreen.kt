@@ -1,8 +1,17 @@
 package dev.caraalink.ui
 
+import android.Manifest
 import android.app.AlertDialog
+import android.bluetooth.BluetoothManager
+import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
+import android.os.Build
+import android.os.PowerManager
 import android.widget.EditText
+import android.widget.Toast
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -61,7 +70,9 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import dev.caraalink.R
+import dev.caraalink.aa.AaSessionProbe
 import dev.caraalink.aa.HeadUnitAutoStart
+import dev.caraalink.aa.NightMode
 import dev.caraalink.settings.AppSettings
 import dev.caraalink.settings.SettingsActivity
 import dev.caraalink.ui.theme.Dash
@@ -87,14 +98,55 @@ fun SubScreen(title: String, onBack: () -> Unit, content: @Composable ColumnScop
 fun SettingsScreen(onBack: () -> Unit, onHelp: () -> Unit, onAbout: () -> Unit) {
     val context = LocalContext.current
     var shizukuEnabled by remember { mutableStateOf(AppSettings.shizukuAutoStart(context)) }
+    var bypassDriving by remember { mutableStateOf(AppSettings.bypassDrivingLock(context)) }
+    var nightModePref by remember { mutableStateOf(AppSettings.nightModePref(context)) }
+    var adaptiveBitrate by remember { mutableStateOf(AppSettings.adaptiveBitrate(context)) }
+    var h264High by remember { mutableStateOf(AppSettings.h264HighProfile(context)) }
+    var wirelessMode by remember { mutableStateOf(AppSettings.wirelessMode(context)) }
+    var btAuto by remember { mutableStateOf(AppSettings.btAutoConnectEnabled(context)) }
+    var btName by remember { mutableStateOf(AppSettings.btAutoConnectName(context)) }
+    var autoProfile by remember { mutableStateOf(AppSettings.autoApplyCarProfile(context)) }
+    var liveStats by remember { mutableStateOf(AppSettings.showHomeLiveStats(context)) }
     var autoMinimize by remember { mutableStateOf(AppSettings.autoMinimizeOnStream(context)) }
     var startupMsg by remember { mutableStateOf(AppSettings.carStartupMessage(context)) }
+    var ignoringBattery by remember { mutableStateOf(true) }
     var statusTick by remember { mutableIntStateOf(0) }
+
+    val showBtPicker = {
+        pickBluetoothDevice(context) { name, addr ->
+            AppSettings.setBtAutoConnectDevice(context, name, addr)
+            AppSettings.setBtAutoConnectEnabled(context, true)
+            btAuto = true
+            btName = name
+        }
+    }
+    val btPermLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        if (granted) {
+            showBtPicker()
+        } else {
+            AppSettings.setBtAutoConnectEnabled(context, false)
+            btAuto = false
+            Toast.makeText(context, context.getString(R.string.settings_bt_need_perm), Toast.LENGTH_LONG).show()
+        }
+    }
+    val startBtFlow = {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
+            context.checkSelfPermission(Manifest.permission.BLUETOOTH_CONNECT) != PackageManager.PERMISSION_GRANTED
+        ) {
+            btPermLauncher.launch(Manifest.permission.BLUETOOTH_CONNECT)
+        } else {
+            showBtPicker()
+        }
+    }
 
     val lifecycleOwner = LocalLifecycleOwner.current
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, ev ->
-            if (ev == Lifecycle.Event.ON_RESUME) statusTick++
+            if (ev == Lifecycle.Event.ON_RESUME) {
+                statusTick++
+                val pm = context.getSystemService(PowerManager::class.java)
+                ignoringBattery = pm?.isIgnoringBatteryOptimizations(context.packageName) ?: true
+            }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
         val listener = Shizuku.OnRequestPermissionResultListener { _, _ -> statusTick++ }
@@ -115,9 +167,147 @@ fun SettingsScreen(onBack: () -> Unit, onHelp: () -> Unit, onAbout: () -> Unit) 
         HeadUnitAutoStart.Status.NO_ANDROID_AUTO -> stringResource(R.string.settings_shizuku_no_aa)
     }
 
+    val nightModeLabel = when (nightModePref) {
+        AppSettings.NightModePref.AUTO_SOLAR -> stringResource(R.string.night_mode_auto)
+        AppSettings.NightModePref.FOLLOW_PHONE -> stringResource(R.string.night_mode_phone)
+        AppSettings.NightModePref.ALWAYS_DARK -> stringResource(R.string.night_mode_dark)
+        AppSettings.NightModePref.ALWAYS_LIGHT -> stringResource(R.string.night_mode_light)
+    }
+    val wirelessLabel = if (wirelessMode == AppSettings.WirelessMode.QDLINK_WIFI) {
+        stringResource(R.string.wireless_mode_qdlink)
+    } else {
+        stringResource(R.string.wireless_mode_carbitlink)
+    }
+
     SubScreen(stringResource(R.string.settings), onBack) {
         WirelessCarRow()
         DashGroup {
+            SettingsSwitchRow(
+                icon = painterResource(R.drawable.ic_car),
+                label = stringResource(R.string.settings_driving_lock_title),
+                supporting = stringResource(R.string.settings_driving_lock_summary),
+                checked = bypassDriving,
+                onCheckedChange = { on ->
+                    AppSettings.setBypassDrivingLock(context, on)
+                    bypassDriving = on
+                },
+                onRowClick = {
+                    val next = !bypassDriving
+                    AppSettings.setBypassDrivingLock(context, next)
+                    bypassDriving = next
+                },
+            )
+            SettingsRow(
+                icon = painterResource(R.drawable.ic_tune),
+                label = stringResource(R.string.settings_night_mode_title),
+                supporting = nightModeLabel,
+            ) {
+                val modes = AppSettings.NightModePref.entries
+                val labels = arrayOf(
+                    context.getString(R.string.night_mode_auto),
+                    context.getString(R.string.night_mode_phone),
+                    context.getString(R.string.night_mode_dark),
+                    context.getString(R.string.night_mode_light),
+                )
+                AlertDialog.Builder(context)
+                    .setTitle(R.string.settings_night_mode_title)
+                    .setSingleChoiceItems(labels, modes.indexOf(nightModePref)) { d, which ->
+                        val picked = modes[which]
+                        AppSettings.setNightModePref(context, picked)
+                        nightModePref = picked
+                        NightMode.current(context)?.let { AaSessionProbe.active?.pushNightMode(it) }
+                        d.dismiss()
+                    }
+                    .setNegativeButton(R.string.cancel, null)
+                    .show()
+            }
+            SettingsSwitchRow(
+                icon = painterResource(R.drawable.ic_wifi),
+                label = stringResource(R.string.settings_adaptive_bitrate_title),
+                supporting = stringResource(R.string.settings_adaptive_bitrate_summary),
+                checked = adaptiveBitrate,
+                onCheckedChange = { on ->
+                    AppSettings.setAdaptiveBitrate(context, on)
+                    adaptiveBitrate = on
+                },
+                onRowClick = {
+                    val next = !adaptiveBitrate
+                    AppSettings.setAdaptiveBitrate(context, next)
+                    adaptiveBitrate = next
+                },
+            )
+            SettingsSwitchRow(
+                icon = painterResource(R.drawable.ic_devices),
+                label = stringResource(R.string.settings_h264_high_title),
+                supporting = stringResource(R.string.settings_h264_high_summary),
+                checked = h264High,
+                onCheckedChange = { on ->
+                    AppSettings.setH264HighProfile(context, on)
+                    h264High = on
+                },
+                onRowClick = {
+                    val next = !h264High
+                    AppSettings.setH264HighProfile(context, next)
+                    h264High = next
+                },
+            )
+            SettingsSwitchRow(
+                icon = painterResource(R.drawable.ic_car),
+                label = stringResource(R.string.settings_auto_profile_title),
+                supporting = stringResource(R.string.settings_auto_profile_summary),
+                checked = autoProfile,
+                onCheckedChange = { on ->
+                    AppSettings.setAutoApplyCarProfile(context, on)
+                    autoProfile = on
+                },
+                onRowClick = {
+                    val next = !autoProfile
+                    AppSettings.setAutoApplyCarProfile(context, next)
+                    autoProfile = next
+                },
+            )
+        }
+        DashGroup {
+            SettingsRow(
+                icon = painterResource(R.drawable.ic_wifi),
+                label = stringResource(R.string.settings_wireless_mode_title),
+                supporting = wirelessLabel,
+            ) {
+                val modes = AppSettings.WirelessMode.entries
+                val labels = arrayOf(
+                    context.getString(R.string.wireless_mode_qdlink),
+                    context.getString(R.string.wireless_mode_carbitlink),
+                )
+                AlertDialog.Builder(context)
+                    .setTitle(R.string.settings_wireless_mode_title)
+                    .setSingleChoiceItems(labels, modes.indexOf(wirelessMode)) { d, which ->
+                        val picked = modes[which]
+                        AppSettings.setWirelessMode(context, picked)
+                        wirelessMode = picked
+                        d.dismiss()
+                    }
+                    .setNegativeButton(R.string.cancel, null)
+                    .show()
+            }
+            SettingsSwitchRow(
+                icon = painterResource(R.drawable.ic_devices),
+                label = stringResource(R.string.settings_bt_auto_title),
+                supporting = if (btAuto && !btName.isNullOrBlank()) {
+                    stringResource(R.string.settings_bt_auto_device, btName!!)
+                } else {
+                    stringResource(R.string.settings_bt_auto_off)
+                },
+                checked = btAuto,
+                onCheckedChange = { on ->
+                    if (on) {
+                        startBtFlow()
+                    } else {
+                        AppSettings.setBtAutoConnectEnabled(context, false)
+                        btAuto = false
+                    }
+                },
+                onRowClick = { startBtFlow() },
+            )
             SettingsSwitchRow(
                 icon = painterResource(R.drawable.ic_server),
                 label = stringResource(R.string.settings_shizuku_title),
@@ -142,6 +332,19 @@ fun SettingsScreen(onBack: () -> Unit, onHelp: () -> Unit, onAbout: () -> Unit) 
                     }
                 },
             )
+            SettingsRow(
+                icon = painterResource(R.drawable.ic_server),
+                label = stringResource(R.string.settings_battery_title),
+                supporting = if (ignoringBattery) {
+                    stringResource(R.string.settings_battery_ok)
+                } else {
+                    stringResource(R.string.settings_battery_restricted)
+                },
+            ) {
+                openBatteryOptimizationSettings(context)
+            }
+        }
+        DashGroup {
             SettingsSwitchRow(
                 icon = painterResource(R.drawable.ic_devices),
                 label = stringResource(R.string.settings_auto_minimize),
@@ -155,6 +358,21 @@ fun SettingsScreen(onBack: () -> Unit, onHelp: () -> Unit, onAbout: () -> Unit) 
                     val next = !autoMinimize
                     AppSettings.setAutoMinimizeOnStream(context, next)
                     autoMinimize = next
+                },
+            )
+            SettingsSwitchRow(
+                icon = painterResource(R.drawable.ic_tune),
+                label = stringResource(R.string.settings_live_stats_title),
+                supporting = stringResource(R.string.settings_live_stats_summary),
+                checked = liveStats,
+                onCheckedChange = { on ->
+                    AppSettings.setShowHomeLiveStats(context, on)
+                    liveStats = on
+                },
+                onRowClick = {
+                    val next = !liveStats
+                    AppSettings.setShowHomeLiveStats(context, next)
+                    liveStats = next
                 },
             )
             SettingsRow(
@@ -194,6 +412,39 @@ fun SettingsScreen(onBack: () -> Unit, onHelp: () -> Unit, onAbout: () -> Unit) 
         }
         Byline(Modifier.padding(horizontal = 24.dp, vertical = 16.dp))
     }
+}
+
+private fun pickBluetoothDevice(context: Context, onPicked: (name: String, address: String) -> Unit) {
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
+        context.checkSelfPermission(Manifest.permission.BLUETOOTH_CONNECT) != PackageManager.PERMISSION_GRANTED
+    ) {
+        return
+    }
+    val bm = context.getSystemService(BluetoothManager::class.java)
+    val paired = runCatching {
+        bm?.adapter?.bondedDevices
+            ?.mapNotNull { dev ->
+                val addr = runCatching { dev.address }.getOrNull() ?: return@mapNotNull null
+                val name = runCatching { dev.name }.getOrNull()?.takeIf { it.isNotBlank() } ?: addr
+                name to addr
+            }
+            ?.sortedBy { it.first.lowercase() }
+            .orEmpty()
+    }.getOrDefault(emptyList())
+
+    if (paired.isEmpty()) {
+        Toast.makeText(context, context.getString(R.string.settings_bt_no_paired), Toast.LENGTH_LONG).show()
+        return
+    }
+    val labels = paired.map { "${it.first} (${it.second})" }.toTypedArray()
+    AlertDialog.Builder(context)
+        .setTitle(R.string.settings_bt_auto_pick)
+        .setItems(labels) { _, idx ->
+            val (name, addr) = paired[idx]
+            onPicked(name, addr)
+        }
+        .setNegativeButton(R.string.cancel, null)
+        .show()
 }
 
 /** The remembered car, with Forget; hidden when there is none. */

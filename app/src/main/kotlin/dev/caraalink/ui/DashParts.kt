@@ -1,16 +1,22 @@
 package dev.caraalink.ui
 
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -31,10 +37,13 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -63,22 +72,42 @@ fun StatusRing(mode: RingMode, icon: Painter, label: String, modifier: Modifier 
     val motion = rememberInfiniteTransition(label = "ring")
     val angle by motion.animateFloat(0f, 360f, infiniteRepeatable(tween(1400, easing = LinearEasing)), label = "spin")
     val breath by motion.animateFloat(0.55f, 1f, infiniteRepeatable(tween(1800), RepeatMode.Reverse), label = "breath")
-    val colors = if (mode == RingMode.ALERT) listOf(Dash.Amber, Dash.Orange, Dash.Amber) else listOf(Dash.Teal, Dash.Cyan, Dash.Teal)
-    val labelColor = when (mode) {
-        RingMode.IDLE -> Dash.Muted
-        RingMode.ALERT -> Dash.Amber
-        else -> Dash.Teal
+    val targetSweep = when (mode) {
+        RingMode.IDLE -> 0f
+        RingMode.SPIN -> 95f
+        RingMode.FULL, RingMode.ALERT -> 360f
     }
-    Box(modifier.size(176.dp), contentAlignment = Alignment.Center) {
+    val sweep by animateFloatAsState(targetSweep, spring(stiffness = Spring.StiffnessMediumLow), label = "sweep")
+    val ringScale by animateFloatAsState(if (mode == RingMode.FULL) 1.03f else 1f, spring(stiffness = Spring.StiffnessLow), label = "ringScale")
+    val accentColor by animateColorAsState(
+        if (mode == RingMode.ALERT) Dash.Amber else Dash.Teal,
+        tween(280),
+        label = "ringAccent",
+    )
+    val accentSecondary by animateColorAsState(
+        if (mode == RingMode.ALERT) Dash.Orange else Dash.Cyan,
+        tween(280),
+        label = "ringAccent2",
+    )
+    val colors = listOf(accentColor, accentSecondary, accentColor)
+    val labelColor by animateColorAsState(
+        when (mode) {
+            RingMode.IDLE -> Dash.Muted
+            RingMode.ALERT -> Dash.Amber
+            else -> Dash.Teal
+        },
+        tween(280),
+        label = "ringLabel",
+    )
+    Box(modifier.size(176.dp).graphicsLayer(scaleX = ringScale, scaleY = ringScale), contentAlignment = Alignment.Center) {
         Canvas(Modifier.fillMaxSize()) {
             val width = 11.dp.toPx()
             val inset = 14.dp.toPx()
             val arcSize = androidx.compose.ui.geometry.Size(size.width - inset * 2, size.height - inset * 2)
             val topLeft = Offset(inset, inset)
             drawArc(Dash.Track, 0f, 360f, false, topLeft, arcSize, style = Stroke(width))
-            if (mode == RingMode.IDLE) return@Canvas
+            if (sweep <= 0.5f) return@Canvas
             val brush = Brush.sweepGradient(colors)
-            val sweep = if (mode == RingMode.SPIN) 95f else 360f
             val glowAlpha = if (mode == RingMode.SPIN) 0.35f else 0.3f * breath
             rotate(if (mode == RingMode.SPIN) angle else -90f) {
                 // Wide faint strokes under the ring read as glow without a blur pass.
@@ -100,11 +129,15 @@ enum class Lamp { ON, OFF, ALERT }
 /** One indicator light, like a car's instrument cluster: teal when fine, amber when it needs the driver, dim when off. */
 @Composable
 fun Telltale(icon: Painter, label: String, lamp: Lamp) {
-    val color = when (lamp) {
-        Lamp.ON -> Dash.Teal
-        Lamp.ALERT -> Dash.Amber
-        Lamp.OFF -> Color(0xFF34444A)
-    }
+    val color by animateColorAsState(
+        when (lamp) {
+            Lamp.ON -> Dash.Teal
+            Lamp.ALERT -> Dash.Amber
+            Lamp.OFF -> Color(0xFF34444A)
+        },
+        tween(260),
+        label = "lampColor",
+    )
     Column(horizontalAlignment = Alignment.CenterHorizontally) {
         Box(
             Modifier.size(48.dp).drawBehind {
@@ -118,17 +151,21 @@ fun Telltale(icon: Painter, label: String, lamp: Lamp) {
     }
 }
 
-/** The main action when things are fine: a teal outline that glows. */
+/** The main action when things are fine: a teal outline that glows and presses smoothly. */
 @Composable
 fun GlowButton(text: String, onClick: () -> Unit, modifier: Modifier = Modifier) {
+    val interaction = remember { MutableInteractionSource() }
+    val pressed by interaction.collectIsPressedAsState()
+    val scale by animateFloatAsState(if (pressed) 0.97f else 1f, spring(stiffness = Spring.StiffnessMedium), label = "btnScale")
     Box(
         modifier
+            .graphicsLayer(scaleX = scale, scaleY = scale)
             .fillMaxWidth()
             .height(54.dp)
             .clip(RoundedCornerShape(16.dp))
-            .background(Dash.Teal.copy(alpha = 0.07f))
+            .background(Dash.Teal.copy(alpha = 0.08f))
             .border(BorderStroke(1.5.dp, Dash.Teal.copy(alpha = 0.85f)), RoundedCornerShape(16.dp))
-            .clickable(onClick = onClick),
+            .clickable(interactionSource = interaction, indication = null, onClick = onClick),
         contentAlignment = Alignment.Center,
     ) {
         Text(text, color = Dash.Teal, fontSize = 15.sp, fontWeight = FontWeight.ExtraBold, textAlign = TextAlign.Center)
@@ -138,16 +175,98 @@ fun GlowButton(text: String, onClick: () -> Unit, modifier: Modifier = Modifier)
 /** The main action when something needs the driver. */
 @Composable
 fun AmberButton(text: String, onClick: () -> Unit, modifier: Modifier = Modifier) {
+    val interaction = remember { MutableInteractionSource() }
+    val pressed by interaction.collectIsPressedAsState()
+    val scale by animateFloatAsState(if (pressed) 0.97f else 1f, spring(stiffness = Spring.StiffnessMedium), label = "amberScale")
     Box(
         modifier
+            .graphicsLayer(scaleX = scale, scaleY = scale)
             .fillMaxWidth()
             .height(54.dp)
             .clip(RoundedCornerShape(16.dp))
             .background(Brush.horizontalGradient(listOf(Dash.Amber, Dash.Orange)))
-            .clickable(onClick = onClick),
+            .clickable(interactionSource = interaction, indication = null, onClick = onClick),
         contentAlignment = Alignment.Center,
     ) {
         Text(text, color = Color(0xFF1A0F02), fontSize = 15.sp, fontWeight = FontWeight.ExtraBold, textAlign = TextAlign.Center)
+    }
+}
+
+/** Thumb-friendly bottom bar for easy one-handed access to Wireless, Settings, and Logs. */
+@Composable
+fun DashBottomBar(
+    onOpenWireless: () -> Unit,
+    onOpenSettings: () -> Unit,
+    onShareLogs: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val shape = RoundedCornerShape(22.dp)
+    Row(
+        modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp, vertical = 10.dp)
+            .clip(shape)
+            .background(Dash.Tile)
+            .border(1.dp, Dash.TileBorder, shape)
+            .padding(horizontal = 8.dp, vertical = 6.dp),
+        horizontalArrangement = Arrangement.SpaceEvenly,
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        BottomBarItem(
+            icon = painterResource(R.drawable.ic_wifi),
+            label = stringResource(R.string.nav_wireless),
+            tint = Dash.Muted,
+            onClick = onOpenWireless,
+            modifier = Modifier.weight(1f),
+        )
+        BottomBarItem(
+            icon = androidx.compose.ui.graphics.vector.rememberVectorPainter(Icons.Rounded.Settings),
+            label = stringResource(R.string.nav_settings),
+            tint = Dash.Teal,
+            highlighted = true,
+            onClick = onOpenSettings,
+            modifier = Modifier.weight(1f),
+        )
+        BottomBarItem(
+            icon = painterResource(R.drawable.ic_tune),
+            label = stringResource(R.string.nav_logs),
+            tint = Dash.Muted,
+            onClick = onShareLogs,
+            modifier = Modifier.weight(1f),
+        )
+    }
+}
+
+@Composable
+private fun BottomBarItem(
+    icon: Painter,
+    label: String,
+    tint: Color,
+    highlighted: Boolean = false,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val interaction = remember { MutableInteractionSource() }
+    val pressed by interaction.collectIsPressedAsState()
+    val scale by animateFloatAsState(if (pressed) 0.94f else 1f, spring(stiffness = Spring.StiffnessMedium), label = "barScale")
+    val itemShape = RoundedCornerShape(16.dp)
+    Column(
+        modifier
+            .graphicsLayer(scaleX = scale, scaleY = scale)
+            .clip(itemShape)
+            .background(if (highlighted) Dash.Teal.copy(alpha = 0.12f) else Color.Transparent)
+            .clickable(interactionSource = interaction, indication = null, onClick = onClick)
+            .padding(vertical = 8.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        Icon(icon, contentDescription = label, tint = tint, modifier = Modifier.size(22.dp))
+        Spacer(Modifier.height(3.dp))
+        Text(
+            label,
+            color = if (highlighted) Dash.Text else Dash.Muted,
+            fontSize = 11.sp,
+            fontWeight = if (highlighted) FontWeight.Bold else FontWeight.Medium,
+        )
     }
 }
 

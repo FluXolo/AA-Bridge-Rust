@@ -172,6 +172,15 @@ impl AaSessionCallbacks for JniAaCallbacks {
         })
     }
 
+    fn bypass_driving_lock(&self) -> bool {
+        attach_and_call(&self.vm, true, |env| {
+            let v = env
+                .call_method(self.callback.as_obj(), "isBypassDrivingLock", "()Z", &[])?
+                .z()?;
+            Ok(v)
+        })
+    }
+
     fn resolve_discovery_config(&self) -> ServiceDiscoveryConfig {
         attach_and_call(&self.vm, ServiceDiscoveryConfig::default(), |env| {
             let obj = env
@@ -411,6 +420,36 @@ pub extern "system" fn Java_dev_caraalink_nativebridge_NativeBridge_aaSessionSen
             })
             .collect();
         session.send_touch(pointers, action_index, action);
+    });
+}
+
+#[no_mangle]
+pub extern "system" fn Java_dev_caraalink_nativebridge_NativeBridge_aaSessionSendKey<'local>(
+    _env: JNIEnv<'local>,
+    _class: JClass<'local>,
+    handle: jlong,
+    keycode: jint,
+) {
+    catch_or((), || {
+        if let Some(session) = get_aa_session(handle) {
+            session.send_key_tap(keycode);
+        }
+    });
+}
+
+#[no_mangle]
+pub extern "system" fn Java_dev_caraalink_nativebridge_NativeBridge_aaSessionPushNightMode<
+    'local,
+>(
+    _env: JNIEnv<'local>,
+    _class: JClass<'local>,
+    handle: jlong,
+    is_night: jboolean,
+) {
+    catch_or((), || {
+        if let Some(session) = get_aa_session(handle) {
+            session.push_night_mode(is_night != 0);
+        }
     });
 }
 

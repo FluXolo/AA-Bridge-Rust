@@ -12,6 +12,13 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.togetherWith
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -89,20 +96,36 @@ class MainActivity : ComponentActivity() {
                 }
                 val openNearby = { from: Screen -> nearbyFrom = from; screen = Screen.NEARBY }
                 BackHandler(enabled = screen != Screen.HOME && screen != Screen.SETUP) { back() }
-                when (screen) {
-                    Screen.SETUP -> SetupScreen(onDone = { screen = Screen.HOME }, onOpenNearby = { openNearby(Screen.SETUP) })
-                    Screen.HOME -> HomeScreen(
-                        onOpenSettings = { screen = Screen.SETTINGS },
-                        onOpenNearby = { openNearby(Screen.HOME) },
-                    )
-                    Screen.SETTINGS -> SettingsScreen(
-                        onBack = back,
-                        onHelp = { fromSettings = true; screen = Screen.HELP },
-                        onAbout = { fromSettings = true; screen = Screen.ABOUT },
-                    )
-                    Screen.HELP -> HelpScreen(onBack = back, onRunSetup = { fromSettings = false; screen = Screen.SETUP })
-                    Screen.ABOUT -> AboutScreen(onBack = back)
-                    Screen.NEARBY -> NearbyCarsScreen(onBack = back, onConnecting = { screen = Screen.HOME })
+                AnimatedContent(
+                    targetState = screen,
+                    transitionSpec = {
+                        val goingBack = targetState == Screen.HOME ||
+                            (initialState == Screen.HELP || initialState == Screen.ABOUT) && targetState == Screen.SETTINGS
+                        if (goingBack) {
+                            (slideInHorizontally(tween(220)) { -it / 4 } + fadeIn(tween(220))) togetherWith
+                                (slideOutHorizontally(tween(180)) { it / 4 } + fadeOut(tween(180)))
+                        } else {
+                            (slideInHorizontally(tween(220)) { it / 4 } + fadeIn(tween(220))) togetherWith
+                                (slideOutHorizontally(tween(180)) { -it / 4 } + fadeOut(tween(180)))
+                        }
+                    },
+                    label = "screen",
+                ) { current ->
+                    when (current) {
+                        Screen.SETUP -> SetupScreen(onDone = { screen = Screen.HOME }, onOpenNearby = { openNearby(Screen.SETUP) })
+                        Screen.HOME -> HomeScreen(
+                            onOpenSettings = { screen = Screen.SETTINGS },
+                            onOpenNearby = { openNearby(Screen.HOME) },
+                        )
+                        Screen.SETTINGS -> SettingsScreen(
+                            onBack = back,
+                            onHelp = { fromSettings = true; screen = Screen.HELP },
+                            onAbout = { fromSettings = true; screen = Screen.ABOUT },
+                        )
+                        Screen.HELP -> HelpScreen(onBack = back, onRunSetup = { fromSettings = false; screen = Screen.SETUP })
+                        Screen.ABOUT -> AboutScreen(onBack = back)
+                        Screen.NEARBY -> NearbyCarsScreen(onBack = back, onConnecting = { screen = Screen.HOME })
+                    }
                 }
             }
         }
@@ -141,9 +164,11 @@ class MainActivity : ComponentActivity() {
         super.onStart()
         lastObservedPhase = ConnectionStateHolder.snapshot.phase
         ConnectionStateHolder.addListener(minimizeListener)
-        val canScan = checkSelfPermission(dev.caraalink.ui.NEARBY_PERMISSION) == android.content.pm.PackageManager.PERMISSION_GRANTED
-        if (canScan && dev.caraalink.ui.shouldAutoConnect(ConnectionStateHolder.snapshot, AppSettings.wirelessCar(this) != null)) {
-            dev.caraalink.ui.startWireless(this)
+        if (AppSettings.wirelessMode(this) == AppSettings.WirelessMode.CARBITLINK_P2P) {
+            val canScan = checkSelfPermission(dev.caraalink.ui.NEARBY_PERMISSION) == android.content.pm.PackageManager.PERMISSION_GRANTED
+            if (canScan && dev.caraalink.ui.shouldAutoConnect(ConnectionStateHolder.snapshot, AppSettings.wirelessCar(this) != null)) {
+                dev.caraalink.ui.startWireless(this)
+            }
         }
     }
 

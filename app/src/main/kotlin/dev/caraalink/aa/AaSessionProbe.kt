@@ -99,6 +99,16 @@ class AaSessionProbe(
         if (h != 0L) NativeBridge.aaSessionPing(h)
     }
 
+    fun sendKey(keycode: Int) {
+        val h = nativeHandle
+        if (h != 0L) NativeBridge.aaSessionSendKey(h, keycode)
+    }
+
+    fun pushNightMode(isNight: Boolean) {
+        val h = nativeHandle
+        if (h != 0L) NativeBridge.aaSessionPushNightMode(h, isNight)
+    }
+
     fun start() {
         if (!running.compareAndSet(false, true)) {
             Log.w(TAG, "start: already running")
@@ -149,6 +159,8 @@ class AaSessionProbe(
                     true -> 1
                     null -> -1
                 }
+
+                override fun isBypassDrivingLock(): Boolean = AppSettings.bypassDrivingLock(context)
 
                 override fun resolveDiscoveryConfigJson(): String =
                     AaServiceDiscovery.resolveConfigJson(context, preview = config.preview)

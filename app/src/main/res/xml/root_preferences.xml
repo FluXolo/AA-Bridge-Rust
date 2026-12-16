@@ -36,6 +36,16 @@
             android:inputType="number"
             android:defaultValue="8000" />
         <SwitchPreferenceCompat
+            android:key="adaptive_bitrate"
+            android:title="Adaptive bitrate"
+            android:summary="Automatically steps bitrate down during congestion to stop freezes and pixelation, then recovers"
+            android:defaultValue="true" />
+        <SwitchPreferenceCompat
+            android:key="h264_high_profile"
+            android:title="H.264 High Profile"
+            android:summary="Sharper video at the same bitrate on compatible encoders (falls back safely if unsupported)"
+            android:defaultValue="false" />
+        <SwitchPreferenceCompat
             android:key="video_dpi_auto"
             android:title="Auto-detect DPI"
             android:summary="Use this phone's own screen density for the AA session"
@@ -66,6 +76,28 @@
             android:key="car_profiles"
             android:title="Car profiles"
             android:summary="Save/load video and AA settings per car (screen shape, resolution, fill mode, etc.)" />
+        <SwitchPreferenceCompat
+            android:key="bypass_driving_lock"
+            android:title="Always parked (disable driving lock)"
+            android:summary="Sends parked status to Android Auto so keyboards and parked mini-games stay unlocked"
+            android:defaultValue="true" />
+        <ListPreference
+            android:key="night_mode_pref"
+            android:title="Day / Night mode"
+            android:entries="@array/night_mode_entries"
+            android:entryValues="@array/night_mode_values"
+            android:defaultValue="auto_solar" />
+        <SwitchPreferenceCompat
+            android:key="auto_apply_car_profile"
+            android:title="Auto-apply saved car profile"
+            android:summary="Automatically load matching video settings when a recognized car connects"
+            android:defaultValue="true" />
+        <ListPreference
+            android:key="wireless_mode"
+            android:title="Wireless car protocol"
+            android:entries="@array/wireless_mode_entries"
+            android:entryValues="@array/wireless_mode_values"
+            android:defaultValue="qdlink_wifi" />
         <SwitchPreferenceCompat
             android:key="video_downscale_720p"
             android:title="Downscale resolution"

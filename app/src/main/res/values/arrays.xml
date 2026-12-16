@@ -75,4 +75,26 @@
         <item>accessory</item>
         <item>host</item>
     </string-array>
+
+    <string-array name="night_mode_entries">
+        <item>Auto (sunset / clock)</item>
+        <item>Follow phone theme</item>
+        <item>Always dark</item>
+        <item>Always light</item>
+    </string-array>
+    <string-array name="night_mode_values">
+        <item>auto_solar</item>
+        <item>follow_phone</item>
+        <item>always_dark</item>
+        <item>always_light</item>
+    </string-array>
+
+    <string-array name="wireless_mode_entries">
+        <item>QDLink 2.4 GHz Wi-Fi (Hotspot / Geely Emgrand)</item>
+        <item>CarbitLink Wi-Fi Direct</item>
+    </string-array>
+    <string-array name="wireless_mode_values">
+        <item>qdlink_wifi</item>
+        <item>carbitlink_p2p</item>
+    </string-array>
 </resources>

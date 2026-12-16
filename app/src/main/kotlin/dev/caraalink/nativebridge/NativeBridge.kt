@@ -5,6 +5,7 @@ interface AaSessionCallback {
     fun onLogBytes(direction: String, bytes: ByteArray)
     fun isVerboseLogging(): Boolean
     fun getNightMode(): Int
+    fun isBypassDrivingLock(): Boolean
     fun resolveDiscoveryConfigJson(): String
     fun onEstablished()
     fun onGaveUp()
@@ -21,13 +22,16 @@ interface CarSessionCallback {
     fun onLogBytes(dir: String, bytes: ByteArray)
     fun isVerboseLogging(): Boolean
     fun getVideoBitrateKbps(): Int
+    fun isAdaptiveBitrateEnabled(): Boolean
     fun queryGpsJson(): ByteArray
     fun checkNetworkJson(): ByteArray
-    fun onClientInfo(carBrand: String?)
+    fun onClientInfo(carBrand: String?, carModel: String?, carId: String?)
     fun onConfigureEncoder(width: Int, height: Int, fps: Int, bitRate: Int)
+    fun onUpdateBitrate(bitRateBps: Int)
     fun onRequestKeyFrame()
     fun onDisplayTouch(action: Int, x: Float, y: Float)
     fun onDisplayRedraw()
+    fun onCarKey(androidKeyCode: Int)
     fun onCloseAa()
     fun onStreaming()
     fun onTransportClosed(reason: String)
@@ -139,6 +143,8 @@ object NativeBridge {
         actionIndex: Int,
         action: Int,
     )
+    @JvmStatic external fun aaSessionSendKey(handle: Long, keycode: Int)
+    @JvmStatic external fun aaSessionPushNightMode(handle: Long, isNight: Boolean)
     @JvmStatic external fun aaSessionSendMicPcm(handle: Long, pcm: ByteArray)
     @JvmStatic external fun aaSessionReplayCachedVideo(handle: Long): Boolean
     @JvmStatic external fun aaSessionIsConnectionActive(handle: Long): Boolean
@@ -150,6 +156,7 @@ object NativeBridge {
     @JvmStatic external fun carSessionCreate(deviceJson: String, callback: CarSessionCallback): Long
     @JvmStatic external fun carSessionStartCable(handle: Long, isQd: Boolean, fd: Int): Boolean
     @JvmStatic external fun carSessionStartWireless(handle: Long): Boolean
+    @JvmStatic external fun carSessionStartWirelessQd(handle: Long): Boolean
     @JvmStatic external fun carSessionStop(handle: Long)
     @JvmStatic external fun carSessionDestroy(handle: Long)
     @JvmStatic external fun carSessionMarkEncoderReady(handle: Long, ready: Boolean)

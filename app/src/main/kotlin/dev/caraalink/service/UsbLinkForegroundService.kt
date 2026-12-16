@@ -74,7 +74,9 @@ class UsbLinkForegroundService : Service() {
     private var connectingTo: String? = null
     private var carHost: Pair<String, InetAddress?>? = null
     private var wirelessStreamed = false
+    private var wirelessQdMode = false
     private var wirelessTimeout: Runnable? = null
+    private var qdRearmRunnable: Runnable? = null
     private var reconnectUntil = 0L
 
     private val stateListener: (ConnectionSnapshot) -> Unit = {
@@ -144,6 +146,13 @@ class UsbLinkForegroundService : Service() {
                     ?: AppSettings.wirelessCar(this)
                 beginWireless(target)
             }
+            ACTION_START_WIRELESS_QD -> {
+                beginWirelessQd()
+            }
+            ACTION_RESTART_AA -> {
+                Log.i(TAG, "onStartCommand: ACTION_RESTART_AA")
+                session?.restartAndroidAuto()
+            }
             ACTION_STOP -> {
                 Log.i(TAG, "onStartCommand: ACTION_STOP")
                 stopping = true
@@ -161,6 +170,9 @@ class UsbLinkForegroundService : Service() {
         }
         Log.i(TAG, "handleStart: ${intent.action} with accessory=${accessory.manufacturer}/${accessory.model}")
         pendingAccessory = accessory
+        wirelessQdMode = false
+        qdRearmRunnable?.let { handler.removeCallbacks(it) }
+        qdRearmRunnable = null
         // The cable wins: drop any wireless search before the cable session starts.
         closeWireless(disconnect = true)
         detachStopRunnable?.let { handler.removeCallbacks(it) }
@@ -321,13 +333,76 @@ class UsbLinkForegroundService : Service() {
         closeWireless(disconnect = false)
         wirelessTarget = target
         wirelessStreamed = false
+        wirelessQdMode = false
+        qdRearmRunnable?.let { handler.removeCallbacks(it) }
+        qdRearmRunnable = null
         ConnectionStateHolder.update {
-            it.copy(link = CarLink.WIRELESS, wireless = WirelessPhase.SEARCHING, suggestion = null,
+            it.copy(link = CarLink.WIRELESS, wireless = WirelessPhase.SEARCHING, wirelessProtocol = "CarbitLink Wi-Fi Direct", suggestion = null,
                 phase = ConnectionPhase.DISCONNECTED, target = target)
         }
         startWirelessSession(fresh = true)
         wirelessLink = WirelessLink(this, wirelessLog, wirelessListener).also { it.scan() }
         armWirelessTimeout(SEARCH_TIMEOUT_MS) { endWireless(WirelessPhase.NOT_FOUND) }
+    }
+
+    private fun beginWirelessQd() {
+        startForegroundWithMic(wireless = false)
+        if (ConnectionStateHolder.snapshot.link == CarLink.CABLE) {
+            wirelessLog.log("start wireless QD ignored: cable session active")
+            if (session == null) stopSelfCleanly()
+            return
+        }
+        wirelessLog.log("start wireless QD: UDP 18463 listener (2.4 GHz hotspot / Wi-Fi)")
+        stopping = false
+        wirelessQdMode = true
+        wirelessStreamed = false
+        qdRearmRunnable?.let { handler.removeCallbacks(it) }
+        qdRearmRunnable = null
+        dev.caraalink.aa.HeadUnitAutoStart.carConnected(shizukuServiceToken)
+        acquireWakeLock()
+        closeWireless(disconnect = false)
+        ConnectionStateHolder.update {
+            it.copy(
+                link = CarLink.WIRELESS,
+                wireless = WirelessPhase.SEARCHING,
+                wirelessProtocol = "QDLink 2.4 GHz Wi-Fi",
+                suggestion = null,
+                phase = ConnectionPhase.DISCONNECTED,
+                lastError = null,
+            )
+        }
+        startWirelessQdSession()
+    }
+
+    private fun startWirelessQdSession() {
+        session?.stop()
+        session = null
+        lateinit var s: CarSession
+        s = CarSession(this, null, keepAndroidAuto = true) { reason ->
+            handler.post {
+                if (session === s) onWirelessQdSessionEnded(reason)
+            }
+        }
+        session = s
+        s.startWirelessQd()
+    }
+
+    private fun onWirelessQdSessionEnded(reason: String) {
+        session = null
+        if (stopping || !wirelessQdMode) return
+        wirelessLog.log("wireless QD session ended: $reason")
+        if (reason.contains("busy", ignoreCase = true) || reason.contains("failed to bind UDP", ignoreCase = true)) {
+            ConnectionStateHolder.update { it.copy(lastError = reason) }
+            endWireless(WirelessPhase.FAILED)
+            return
+        }
+        ConnectionStateHolder.update { it.copy(wireless = WirelessPhase.RECONNECTING) }
+        val r = Runnable {
+            qdRearmRunnable = null
+            if (!stopping && wirelessQdMode) startWirelessQdSession()
+        }
+        qdRearmRunnable = r
+        handler.postDelayed(r, 2_000L)
     }
 
     private fun startWirelessSession(fresh: Boolean = false) {
@@ -426,6 +501,13 @@ class UsbLinkForegroundService : Service() {
     }
 
     private fun onWirelessStreaming() {
+        if (wirelessQdMode) {
+            cancelWirelessTimeout()
+            wirelessStreamed = true
+            ConnectionStateHolder.update { it.copy(wireless = WirelessPhase.IDLE, suggestion = null) }
+            wirelessLog.log("streaming over QDLink Wireless Wi-Fi")
+            return
+        }
         val target = wirelessTarget ?: return
         cancelWirelessTimeout()
         reconnectUntil = 0L
@@ -539,6 +621,9 @@ class UsbLinkForegroundService : Service() {
     private fun cleanUp() {
         transportReconnectRunnable?.let { handler.removeCallbacks(it) }
         transportReconnectRunnable = null
+        qdRearmRunnable?.let { handler.removeCallbacks(it) }
+        qdRearmRunnable = null
+        wirelessQdMode = false
         closeWireless(disconnect = true)
         session?.stop()
         session = null
@@ -592,10 +677,19 @@ class UsbLinkForegroundService : Service() {
             Intent(this, UsbLinkForegroundService::class.java).setAction(ACTION_STOP),
             PendingIntent.FLAG_IMMUTABLE,
         )
+        val restartAaIntent = PendingIntent.getService(
+            this, 1,
+            Intent(this, UsbLinkForegroundService::class.java).setAction(ACTION_RESTART_AA),
+            PendingIntent.FLAG_IMMUTABLE,
+        )
 
         // Drivers see this on every drive, so plain words; the raw error stays in the logs.
         val carName = wirelessTarget?.name ?: snapshot.carName ?: ""
         val statusText = when {
+            snapshot.link == CarLink.WIRELESS && wirelessQdMode && snapshot.phase == ConnectionPhase.STREAMING ->
+                getString(R.string.fgs_connected_wireless, carName.ifBlank { "QDLink Wi-Fi" })
+            snapshot.link == CarLink.WIRELESS && wirelessQdMode ->
+                getString(R.string.fgs_waiting_qd_wifi)
             snapshot.link == CarLink.WIRELESS && snapshot.wireless == WirelessPhase.RECONNECTING ->
                 getString(R.string.fgs_reconnecting_wireless, carName)
             snapshot.link == CarLink.WIRELESS && snapshot.phase == ConnectionPhase.STREAMING ->
@@ -603,13 +697,17 @@ class UsbLinkForegroundService : Service() {
             else -> cableStatus(snapshot)
         }
 
-        return NotificationCompat.Builder(this, CHANNEL_ID)
+        val builder = NotificationCompat.Builder(this, CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_stat_bridge)
             .setContentTitle(getString(R.string.app_name))
             .setSubText(getString(R.string.made_by))
             .setContentText(statusText)
             .setOngoing(true)
             .setContentIntent(openAppIntent)
+        if (snapshot.phase == ConnectionPhase.ATTACHED || snapshot.phase == ConnectionPhase.STREAMING || snapshot.phase == ConnectionPhase.RECONNECTING) {
+            builder.addAction(0, getString(R.string.fgs_restart_aa), restartAaIntent)
+        }
+        return builder
             .addAction(0, getString(R.string.fgs_stop), stopIntent)
             .build()
     }
@@ -648,6 +746,8 @@ class UsbLinkForegroundService : Service() {
         }
 
         const val ACTION_START_WIRELESS = "dev.caraalink.service.action.START_WIRELESS"
+        const val ACTION_START_WIRELESS_QD = "dev.caraalink.service.action.START_WIRELESS_QD"
+        const val ACTION_RESTART_AA = "dev.caraalink.service.action.RESTART_AA"
         const val EXTRA_CAR_ADDRESS = "car_address"
         const val EXTRA_CAR_NAME = "car_name"
     }

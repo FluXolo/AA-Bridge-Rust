@@ -84,13 +84,31 @@ class CarSession(
 
                 override fun getVideoBitrateKbps(): Int = AppSettings.videoBitrateKbps(context)
 
+                override fun isAdaptiveBitrateEnabled(): Boolean = AppSettings.adaptiveBitrate(context)
+
                 override fun queryGpsJson(): ByteArray =
                     features.replyBody(CarFeatures.QUERY_GPS) ?: ByteArray(0)
 
                 override fun checkNetworkJson(): ByteArray =
                     features.replyBody(CarFeatures.CHECK_NETWORK) ?: ByteArray(0)
 
-                override fun onClientInfo(carBrand: String?) {
+                override fun onClientInfo(carBrand: String?, carModel: String?, carId: String?) {
+                    val effectiveId = carId?.takeIf { it.isNotBlank() }
+                        ?: accessory?.let { "${it.manufacturer}:${it.model}" }
+                        ?: carModel?.takeIf { it.isNotBlank() }
+                        ?: carBrand?.takeIf { it.isNotBlank() }
+                    val fallback = accessory?.let { "${it.manufacturer} ${it.model}".trim() }
+                    val resolvedName = dev.caraalink.settings.CarProfiles.resolveDisplayName(
+                        context,
+                        effectiveId,
+                        carBrand,
+                        carModel,
+                        fallback,
+                    )
+                    if (AppSettings.autoApplyCarProfile(context) && effectiveId != null) {
+                        val applied = dev.caraalink.settings.CarProfiles.autoApplyForCar(context, effectiveId, resolvedName)
+                        if (applied != null) logger.log("Auto-applied car profile '$applied' for '$resolvedName'")
+                    }
                     ConnectionStateHolder.update {
                         val attached = if (it.phase == ConnectionPhase.DISCONNECTED || it.phase == ConnectionPhase.ERROR) {
                             ConnectionPhase.ATTACHED
@@ -98,7 +116,9 @@ class CarSession(
                             it.phase
                         }
                         it.copy(
-                            carName = carBrand?.takeIf { s -> s.isNotBlank() },
+                            carName = resolvedName ?: it.carName,
+                            carModel = (carModel ?: carBrand)?.takeIf { s -> s.isNotBlank() } ?: it.carModel,
+                            carId = effectiveId ?: it.carId,
                             phase = attached,
                             lastError = null,
                         )
@@ -114,13 +134,14 @@ class CarSession(
                         height,
                         fps,
                         bitRate,
-                        { data, isConfig, isKey ->
+                        highProfile = AppSettings.h264HighProfile(context),
+                        onFrame = { data, isConfig, isKey ->
                             val h = nativeHandle
                             if (h != 0L) {
                                 NativeBridge.carSessionOnEncodedFrame(h, data, isConfig, isKey)
                             }
                         },
-                        logger::log,
+                        log = logger::log,
                     )
                     try {
                         enc.start()
@@ -138,6 +159,10 @@ class CarSession(
                     }
                 }
 
+                override fun onUpdateBitrate(bitRateBps: Int) {
+                    encoder?.updateBitrate(bitRateBps)
+                }
+
                 override fun onRequestKeyFrame() {
                     encoder?.requestKeyFrame()
                 }
@@ -148,6 +173,10 @@ class CarSession(
 
                 override fun onDisplayRedraw() {
                     display.redraw()
+                }
+
+                override fun onCarKey(androidKeyCode: Int) {
+                    AaSessionProbe.active?.sendKey(androidKeyCode)
                 }
 
                 override fun onCloseAa() {
@@ -181,10 +210,17 @@ class CarSession(
         }
         logger.log("Opened accessory ${acc.manufacturer}/${acc.model}")
         ConnectionStateHolder.update {
+            val carId = "${acc.manufacturer}:${acc.model}"
+            val resolved = dev.caraalink.settings.CarProfiles.resolveDisplayName(
+                context, carId, acc.manufacturer, acc.model, "${acc.manufacturer} ${acc.model}",
+            )
             it.copy(
                 phase = ConnectionPhase.ATTACHED,
                 accessoryManufacturer = acc.manufacturer,
                 accessoryModel = acc.model,
+                carId = carId,
+                carName = resolved ?: it.carName,
+                carModel = acc.model,
                 lastError = null,
             )
         }
@@ -222,6 +258,25 @@ class CarSession(
         nativeHandle = handle
         dev.caraalink.aa.HeadUnitAutoStart.carConnected(this)
         NativeBridge.carSessionStartWireless(handle)
+    }
+
+    fun startWirelessQd() {
+        features.start()
+        val handle = createNativeSession()
+        if (handle == 0L) return
+        nativeHandle = handle
+        dev.caraalink.aa.HeadUnitAutoStart.carConnected(this)
+        NativeBridge.carSessionStartWirelessQd(handle)
+    }
+
+    fun restartAndroidAuto() {
+        if (released) return
+        logger.log("restartAndroidAuto requested by user")
+        aaWatchdog.removeCallbacksAndMessages(null)
+        AaSessionProbe.active?.stop()
+        aaDecoder?.stop()
+        aaDecoder = null
+        main.post { if (!released) openAndroidAuto() }
     }
 
     private fun closeAa() {

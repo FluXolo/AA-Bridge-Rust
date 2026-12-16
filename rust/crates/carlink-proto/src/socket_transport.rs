@@ -1,10 +1,10 @@
 //! Wi-Fi Direct TCP transport (`SocketTransport.kt`) and `CarTransport` trait.
 
+use std::collections::VecDeque;
 use std::io::{Read, Write};
 use std::net::{IpAddr, Shutdown, SocketAddr, TcpListener, TcpStream};
 use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
-use std::sync::mpsc::{self, Sender};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Condvar, Mutex};
 use std::time::Instant;
 
 use crate::mirror::{BytesLogger, MirrorStream, StreamHandler, StreamRouter};
@@ -30,23 +30,28 @@ struct QueuedWrite {
     at: Instant,
 }
 
+struct SocketQueue {
+    items: VecDeque<QueuedWrite>,
+}
+
 pub struct SocketStream {
     local_id: i32,
     closed: AtomicBool,
-    tx: Mutex<Option<Sender<QueuedWrite>>>,
-    oldest_at: Mutex<Option<Instant>>,
+    queue: Mutex<SocketQueue>,
+    cv: Condvar,
     socket: Mutex<Option<TcpStream>>,
 }
 
 impl SocketStream {
     fn new(local_id: i32, socket: TcpStream, log: Arc<dyn Fn(&str) + Send + Sync>) -> Arc<Self> {
-        let (tx, rx) = mpsc::channel::<QueuedWrite>();
         let writer_sock = socket.try_clone().ok();
         let s = Arc::new(Self {
             local_id,
             closed: AtomicBool::new(false),
-            tx: Mutex::new(Some(tx)),
-            oldest_at: Mutex::new(None),
+            queue: Mutex::new(SocketQueue {
+                items: VecDeque::new(),
+            }),
+            cv: Condvar::new(),
             socket: Mutex::new(Some(socket)),
         });
         let s_clone = Arc::clone(&s);
@@ -57,17 +62,25 @@ impl SocketStream {
                     s_clone.close();
                     return;
                 };
-                while let Ok(item) = rx.recv() {
-                    if s_clone.closed.load(Ordering::SeqCst) {
-                        break;
-                    }
+                loop {
+                    let item = {
+                        let mut q = s_clone.queue.lock().unwrap_or_else(|e| e.into_inner());
+                        while q.items.is_empty() && !s_clone.closed.load(Ordering::SeqCst) {
+                            q = s_clone.cv.wait(q).unwrap_or_else(|e| e.into_inner());
+                        }
+                        if s_clone.closed.load(Ordering::SeqCst) {
+                            break;
+                        }
+                        q.items.pop_front()
+                    };
+                    let Some(item) = item else {
+                        continue;
+                    };
                     if let Err(e) = out.write_all(&item.bytes).and_then(|_| out.flush()) {
                         log(&format!("write failed on stream {local_id}: {e}"));
                         s_clone.close();
                         break;
                     }
-                    let mut oldest = s_clone.oldest_at.lock().unwrap_or_else(|e| e.into_inner());
-                    *oldest = None;
                 }
             });
         s
@@ -77,7 +90,11 @@ impl SocketStream {
         if self.closed.swap(true, Ordering::SeqCst) {
             return;
         }
-        *self.tx.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        {
+            let mut q = self.queue.lock().unwrap_or_else(|e| e.into_inner());
+            q.items.clear();
+        }
+        self.cv.notify_all();
         if let Some(s) = self.socket.lock().unwrap_or_else(|e| e.into_inner()).take() {
             let _ = s.shutdown(Shutdown::Both);
         }
@@ -102,24 +119,22 @@ impl MirrorStream for SocketStream {
             at: Instant::now(),
         };
         {
-            let mut oldest = self.oldest_at.lock().unwrap_or_else(|e| e.into_inner());
-            if oldest.is_none() {
-                *oldest = Some(item.at);
-            }
+            let mut q = self.queue.lock().unwrap_or_else(|e| e.into_inner());
+            q.items.push_back(item);
         }
-        if let Some(tx) = self.tx.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
-            let _ = tx.send(item);
-        }
+        self.cv.notify_one();
     }
 
     fn backlog_age_ms(&self) -> i64 {
-        let oldest = self.oldest_at.lock().unwrap_or_else(|e| e.into_inner());
-        oldest.map_or(0, |t| t.elapsed().as_millis() as i64)
+        let q = self.queue.lock().unwrap_or_else(|e| e.into_inner());
+        q.items
+            .front()
+            .map_or(0, |item| item.at.elapsed().as_millis() as i64)
     }
 
     fn clear_backlog(&self) {
-        // Channel-backed writes drain continuously; reset oldest timestamp.
-        *self.oldest_at.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        let mut q = self.queue.lock().unwrap_or_else(|e| e.into_inner());
+        q.items.clear();
     }
 }
 
@@ -384,7 +399,8 @@ fn default_interface_for_addr(_ip: IpAddr) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
-    use super::accepts_interface;
+    use super::*;
+    use std::time::Duration;
 
     #[test]
     fn accepts_only_the_wifi_direct_interface() {
@@ -392,5 +408,29 @@ mod tests {
         assert!(!accepts_interface(Some("wlan0")));
         assert!(!accepts_interface(Some("lo")));
         assert!(!accepts_interface(None));
+    }
+
+    #[test]
+    fn socket_stream_clear_backlog_flushes_queued_frames() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let client = TcpStream::connect(addr).unwrap();
+        let s = Arc::new(SocketStream {
+            local_id: 1,
+            closed: AtomicBool::new(false),
+            queue: Mutex::new(SocketQueue {
+                items: VecDeque::new(),
+            }),
+            cv: Condvar::new(),
+            socket: Mutex::new(Some(client)),
+        });
+        s.write(b"stale-frame-1");
+        s.write(b"stale-frame-2");
+        std::thread::sleep(Duration::from_millis(20));
+        assert!(s.backlog_age_ms() >= 15);
+        s.clear_backlog();
+        assert_eq!(0, s.backlog_age_ms());
+        assert!(s.queue.lock().unwrap().items.is_empty());
+        s.close();
     }
 }

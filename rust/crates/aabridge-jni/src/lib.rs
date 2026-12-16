@@ -73,7 +73,13 @@ mod tests {
         fn check_network_json(&self) -> Vec<u8> {
             Vec::new()
         }
-        fn on_client_info(&self, _car_brand: Option<String>) {}
+        fn on_client_info(
+            &self,
+            _car_brand: Option<String>,
+            _car_model: Option<String>,
+            _car_id: Option<String>,
+        ) {
+        }
         fn on_configure_encoder(&self, _width: i32, _height: i32, _fps: i32, _bit_rate: i32) {}
         fn on_request_key_frame(&self) {}
         fn on_display_touch(&self, _action: i32, _x: f32, _y: f32) {}

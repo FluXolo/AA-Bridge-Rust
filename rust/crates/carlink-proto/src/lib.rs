@@ -7,6 +7,7 @@ pub mod mirror;
 pub mod nearby;
 pub mod pxc;
 pub mod qd;
+pub mod qd_wifi;
 pub mod socket_transport;
 
 pub use adb::{AdbHandshakeProbe, AdbTransport};
@@ -19,4 +20,5 @@ pub use mirror::{
 pub use nearby::{find_car, is_car_type, list_order, CarMatch, NearbyDevice, RememberedCar};
 pub use pxc::PxcChannel;
 pub use qd::{QdBin, QdFrames, QdReader, QdTransport};
+pub use qd_wifi::QdWifiTransport;
 pub use socket_transport::{accepts_interface, total_accepted, CarTransport, SocketTransport};

@@ -31,6 +31,9 @@ data class ConnectionSnapshot(
     val lastError: String? = null,
     val reconnectAttempts: Int = 0,
     val carName: String? = null,
+    val carModel: String? = null,
+    val carId: String? = null,
+    val wirelessProtocol: String? = null,
     val link: CarLink = CarLink.NONE,
     val wireless: WirelessPhase = WirelessPhase.IDLE,
     /** A device with the remembered car's name but another address, offered as a one-tap choice. */

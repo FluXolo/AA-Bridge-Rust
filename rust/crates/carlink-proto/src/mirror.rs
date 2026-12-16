@@ -8,6 +8,13 @@ pub const ACTION_DOWN: i32 = 0;
 pub const ACTION_UP: i32 = 1;
 pub const ACTION_MOVE: i32 = 2;
 
+/// Android keycodes forwarded from car hardware / QDLink buttons into Android Auto.
+pub const KEYCODE_BACK: i32 = 4;
+pub const KEYCODE_MEDIA_PLAY_PAUSE: i32 = 85;
+pub const KEYCODE_MEDIA_NEXT: i32 = 87;
+pub const KEYCODE_MEDIA_PREVIOUS: i32 = 88;
+pub const KEYCODE_VOICE_ASSIST: i32 = 231;
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CaptureConfig {
     pub width: i32,
@@ -88,6 +95,8 @@ pub trait MirrorHost: Send + Sync {
     fn on_start_video(&self) -> bool;
     fn on_touch(&self, action: i32, x: i32, y: i32);
     fn on_key(&self, key: i32);
+    fn on_car_info(&self, _brand: Option<String>, _model: Option<String>, _car_id: Option<String>) {
+    }
     fn on_data_stream_open(&self, stream: std::sync::Arc<dyn MirrorStream>);
     fn on_data_stream_closed(&self, stream_local_id: i32);
     fn on_frame_requested(&self, stream: std::sync::Arc<dyn MirrorStream>);

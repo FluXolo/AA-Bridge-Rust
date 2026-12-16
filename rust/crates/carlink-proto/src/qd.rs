@@ -10,6 +10,7 @@ use serde_json::{json, Value};
 
 use crate::mirror::{
     BytesLogger, CaptureConfig, MirrorHost, MirrorStream, ACTION_DOWN, ACTION_MOVE, ACTION_UP,
+    KEYCODE_MEDIA_NEXT, KEYCODE_MEDIA_PLAY_PAUSE, KEYCODE_MEDIA_PREVIOUS,
 };
 use crate::socket_transport::CarTransport;
 
@@ -48,9 +49,23 @@ impl QdFrames {
     pub const FORMAT_H264: u8 = 2;
 
     pub fn frame(msg_type: u8, payload_format: u8, payload: &[u8], ext: &[u8]) -> Vec<u8> {
+        Self::frame_with_padding(msg_type, payload_format, payload, ext, true)
+    }
+
+    pub fn frame_with_padding(
+        msg_type: u8,
+        payload_format: u8,
+        payload: &[u8],
+        ext: &[u8],
+        pad_512: bool,
+    ) -> Vec<u8> {
         let total = Self::HEADER + ext.len() + payload.len();
-        let padded = total.div_ceil(Self::CHUNK) * Self::CHUNK;
-        let mut out = vec![0u8; padded];
+        let len = if pad_512 {
+            total.div_ceil(Self::CHUNK) * Self::CHUNK
+        } else {
+            total
+        };
+        let mut out = vec![0u8; len];
         out[0..4].copy_from_slice(&Self::MAGIC.to_be_bytes());
         out[4..8].copy_from_slice(&(total as i32).to_be_bytes());
         out[8..10].copy_from_slice(&(ext.len() as i16).to_be_bytes());
@@ -62,7 +77,11 @@ impl QdFrames {
     }
 
     pub fn json(msg_type: u8, text: &str) -> Vec<u8> {
-        Self::frame(msg_type, Self::FORMAT_JSON, text.as_bytes(), &[])
+        Self::json_with_padding(msg_type, text, true)
+    }
+
+    pub fn json_with_padding(msg_type: u8, text: &str, pad_512: bool) -> Vec<u8> {
+        Self::frame_with_padding(msg_type, Self::FORMAT_JSON, text.as_bytes(), &[], pad_512)
     }
 
     pub fn video_ext(
@@ -411,6 +430,7 @@ struct QdState {
     frames_sent: u64,
     video_bytes: u64,
     parameter_sets: Option<Vec<u8>>,
+    sps_needed: bool,
 }
 
 struct QdVideoStream {
@@ -452,11 +472,14 @@ impl MirrorStream for QdVideoStream {
         let mut q = t.queue.lock().unwrap_or_else(|e| e.into_inner());
         q.items.retain(|item| !item.video);
         q.backlog_bytes = q.items.iter().map(|i| i.bytes.len()).sum();
+        drop(q);
+        t.state.lock().unwrap_or_else(|e| e.into_inner()).sps_needed = true;
     }
 }
 
 pub struct QdTransport {
     closed: AtomicBool,
+    pad_512: bool,
     started_at_ms: i64,
     last_read_at_ms: AtomicI64,
     reads: AtomicUsize,
@@ -500,9 +523,40 @@ impl QdTransport {
         log_bytes: BytesLogger,
         on_closed: Box<dyn Fn(&str) + Send + Sync>,
     ) -> Arc<Self> {
+        Self::new_with_padding(
+            reader, writer, display, host, log, log_bytes, on_closed, true,
+        )
+    }
+
+    pub fn new_wifi(
+        reader: Option<Box<dyn Read + Send>>,
+        writer: Option<Box<dyn Write + Send>>,
+        display: PhoneDisplayInfo,
+        host: Arc<dyn MirrorHost>,
+        log: Arc<dyn Fn(&str) + Send + Sync>,
+        log_bytes: BytesLogger,
+        on_closed: Box<dyn Fn(&str) + Send + Sync>,
+    ) -> Arc<Self> {
+        Self::new_with_padding(
+            reader, writer, display, host, log, log_bytes, on_closed, false,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn new_with_padding(
+        reader: Option<Box<dyn Read + Send>>,
+        writer: Option<Box<dyn Write + Send>>,
+        display: PhoneDisplayInfo,
+        host: Arc<dyn MirrorHost>,
+        log: Arc<dyn Fn(&str) + Send + Sync>,
+        log_bytes: BytesLogger,
+        on_closed: Box<dyn Fn(&str) + Send + Sync>,
+        pad_512: bool,
+    ) -> Arc<Self> {
         let now = now_millis();
         Arc::new(Self {
             closed: AtomicBool::new(false),
+            pad_512,
             started_at_ms: now,
             last_read_at_ms: AtomicI64::new(now),
             reads: AtomicUsize::new(0),
@@ -536,6 +590,7 @@ impl QdTransport {
                 frames_sent: 0,
                 video_bytes: 0,
                 parameter_sets: None,
+                sps_needed: true,
             }),
             display,
             host,
@@ -585,7 +640,10 @@ impl QdTransport {
         if log_line {
             (self.log)(&format!("QD TX: {text}"));
         }
-        self.enqueue(QdFrames::json(msg_type, text), false);
+        self.enqueue(
+            QdFrames::json_with_padding(msg_type, text, self.pad_512),
+            false,
+        );
     }
 
     fn send_cmd(&self, name: &str, para: Option<Value>) {
@@ -616,7 +674,7 @@ impl QdTransport {
                 continue;
             };
             self.write_since_ms.store(now_millis(), Ordering::SeqCst);
-            let res = writer.write_all(&item.bytes);
+            let res = writer.write_all(&item.bytes).and_then(|_| writer.flush());
             self.write_since_ms.store(0, Ordering::SeqCst);
             {
                 let mut q = self.queue.lock().unwrap_or_else(|e| e.into_inner());
@@ -752,9 +810,11 @@ impl QdTransport {
         if payload_format == QdFrames::FORMAT_JSON {
             let text = String::from_utf8_lossy(payload);
             (self.log)(&format!("QD RX type={msg_type}: {text}"));
-            if msg_type == QdFrames::TYPE_CMD {
-                if let Ok(val) = serde_json::from_str::<Value>(&text) {
+            if let Ok(val) = serde_json::from_str::<Value>(&text) {
+                if msg_type == QdFrames::TYPE_CMD {
                     self.on_command(&val);
+                } else if msg_type == QdFrames::TYPE_APP {
+                    self.on_app_message(&val);
                 }
             }
         } else if msg_type == QdFrames::TYPE_TOUCH {
@@ -811,6 +871,31 @@ impl QdTransport {
                         s.car_h = even(w.min(h));
                     }
                     s.whitelist_wanted = legal;
+                }
+                let car_brand = para
+                    .and_then(|p| p.get("CarBrand"))
+                    .and_then(|v| v.as_str())
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_string);
+                let car_model = ["CarModel", "CarName", "CarType", "DeviceName"]
+                    .iter()
+                    .find_map(|k| {
+                        para.and_then(|p| p.get(*k))
+                            .and_then(|v| v.as_str())
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                            .map(str::to_string)
+                    });
+                let car_id = ["CarUUID", "DeviceUUID"].iter().find_map(|k| {
+                    para.and_then(|p| p.get(*k))
+                        .and_then(|v| v.as_str())
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(str::to_string)
+                });
+                if car_brand.is_some() || car_model.is_some() || car_id.is_some() {
+                    self.host.on_car_info(car_brand, car_model, car_id);
                 }
                 self.send_cmd("PHONE_INFO", Some(self.phone_info(w, h, mirror_type)));
                 self.send_cmd("UPDATE_NOTIFY", Some(json!({"UpdateStatus": 5})));
@@ -874,7 +959,25 @@ impl QdTransport {
                 }
             }
             "KEY_FRAME_REQ" => {
+                self.state
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .sps_needed = true;
                 self.host.on_start_video();
+            }
+            "BT_ADDR" => {
+                self.send_cmd("BT_RESULT", Some(json!({"Result": 2})));
+            }
+            "PHONE_KEYS" => {
+                let code = para
+                    .and_then(|p| p.get("PhoneKeys"))
+                    .and_then(|v| v.as_i64())
+                    .unwrap_or(0);
+                match code {
+                    1 => self.host.on_key(1042), // Home
+                    2 => self.host.on_key(1044), // Back
+                    _ => {}
+                }
             }
             "LAND_MODE_REQ" => {
                 let orient = para
@@ -887,6 +990,21 @@ impl QdTransport {
                 );
             }
             _ => {}
+        }
+    }
+
+    fn on_app_message(&self, msg: &Value) {
+        let app_id = msg.get("AppID").and_then(|v| v.as_str()).unwrap_or("");
+        let func_id = msg.get("FunctionID").and_then(|v| v.as_str()).unwrap_or("");
+        if app_id == "Music" {
+            match func_id {
+                "Next" => self.host.on_key(KEYCODE_MEDIA_NEXT),
+                "Prev" => self.host.on_key(KEYCODE_MEDIA_PREVIOUS),
+                "PlayControl" | "PlayControlPlay" | "PlayControlPause" => {
+                    self.host.on_key(KEYCODE_MEDIA_PLAY_PAUSE);
+                }
+                _ => {}
+            }
         }
     }
 
@@ -1280,14 +1398,13 @@ impl QdTransport {
             off += n_u;
             let nal = QdFrames::nal_type(au);
             if nal == 7 {
-                self.state
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .parameter_sets = Some(au.to_vec());
+                let mut s = self.state.lock().unwrap_or_else(|e| e.into_inner());
+                s.parameter_sets = Some(au.to_vec());
+                s.sps_needed = true;
                 continue;
             }
-            let (is_bin, param_sets, ext, bin_hdr, sent_before) = {
-                let s = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            let (is_bin, param_sets, ext, bin_hdr, sent_before, send_sps) = {
+                let mut s = self.state.lock().unwrap_or_else(|e| e.into_inner());
                 let ext = QdFrames::video_ext(
                     s.car_w,
                     s.car_h,
@@ -1300,7 +1417,18 @@ impl QdTransport {
                     .bin_screen
                     .clone()
                     .unwrap_or_else(|| QdBin::block(QdBin::TYPE_SCREEN, 0, 28, 88));
-                (s.bin, s.parameter_sets.clone(), ext, bh, s.frames_sent)
+                let want_sps = s.sps_needed || nal == 5 || s.frames_sent == 0;
+                if !s.bin && want_sps {
+                    s.sps_needed = false;
+                }
+                (
+                    s.bin,
+                    s.parameter_sets.clone(),
+                    ext,
+                    bh,
+                    s.frames_sent,
+                    want_sps,
+                )
             };
 
             if is_bin {
@@ -1311,14 +1439,28 @@ impl QdTransport {
                 }
                 self.enqueue(self.build_bin_frame(au, &bin_hdr, sent_before == 0), true);
             } else {
-                if let Some(ref ps) = param_sets {
-                    self.enqueue(
-                        QdFrames::frame(QdFrames::TYPE_VIDEO, QdFrames::FORMAT_H264, ps, &ext),
-                        true,
-                    );
+                if send_sps {
+                    if let Some(ref ps) = param_sets {
+                        self.enqueue(
+                            QdFrames::frame_with_padding(
+                                QdFrames::TYPE_VIDEO,
+                                QdFrames::FORMAT_H264,
+                                ps,
+                                &ext,
+                                self.pad_512,
+                            ),
+                            true,
+                        );
+                    }
                 }
                 self.enqueue(
-                    QdFrames::frame(QdFrames::TYPE_VIDEO, QdFrames::FORMAT_H264, au, &ext),
+                    QdFrames::frame_with_padding(
+                        QdFrames::TYPE_VIDEO,
+                        QdFrames::FORMAT_H264,
+                        au,
+                        &ext,
+                        self.pad_512,
+                    ),
                     true,
                 );
             }
@@ -1674,5 +1816,51 @@ mod tests {
         assert!(w(60_000, 60_000, true, true, 39_000).is_some());
         assert!(w(11_000, 11_000, true, false, 0).is_none());
         assert!(w(12_000, 12_000, true, false, 0).is_some());
+    }
+
+    #[test]
+    fn wifi_frames_are_unpadded_and_phone_keys_music_and_bt_work() {
+        let unpadded =
+            QdFrames::json_with_padding(QdFrames::TYPE_CMD, r#"{"CMD":"HEARTBEAT"}"#, false);
+        assert_eq!(16 + 19, unpadded.len());
+
+        let host = Arc::new(FakeMirrorHost::default());
+        let qd = QdTransport::new_wifi(
+            None,
+            None,
+            PhoneDisplayInfo::default(),
+            Arc::clone(&host) as Arc<dyn MirrorHost>,
+            Arc::new(|_| {}),
+            Arc::new(|_, _| {}),
+            Box::new(|_| {}),
+        );
+
+        qd.handle_5a5a_frame(
+            QdFrames::TYPE_CMD,
+            QdFrames::FORMAT_JSON,
+            br#"{"CMD":"BT_ADDR","PARA":{"BluetoothAddr":"AA:BB:CC:DD:EE:FF","BluetoothStatus":0}}"#,
+        );
+        qd.handle_5a5a_frame(
+            QdFrames::TYPE_CMD,
+            QdFrames::FORMAT_JSON,
+            br#"{"CMD":"PHONE_KEYS","PARA":{"PhoneKeys":2}}"#,
+        );
+        qd.handle_5a5a_frame(
+            QdFrames::TYPE_APP,
+            QdFrames::FORMAT_JSON,
+            br#"{"AppID":"Music","FunctionID":"Next","Para":{}}"#,
+        );
+
+        let keys = host.keys.lock().unwrap().clone();
+        assert_eq!(vec![1044, KEYCODE_MEDIA_NEXT], keys);
+
+        let queued = qd.queue.lock().unwrap();
+        let bt_reply = queued
+            .items
+            .iter()
+            .map(|i| String::from_utf8_lossy(&i.bytes[16..]).into_owned())
+            .find(|s| s.contains("BT_RESULT"))
+            .expect("expected BT_RESULT reply");
+        assert!(bt_reply.contains(r#""Result":2"#));
     }
 }

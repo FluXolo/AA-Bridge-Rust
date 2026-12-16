@@ -1,6 +1,6 @@
 //! Android Auto head-unit receiver state machine (`AaSessionProbe.kt` port).
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::io::{self, Cursor, Write};
 use std::net::{Shutdown, SocketAddr, TcpStream, ToSocketAddrs};
 use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
@@ -70,6 +70,9 @@ pub trait AaSessionCallbacks: Send + Sync + 'static {
     fn verbose_logging(&self) -> bool;
     fn hex_preview(&self, data: &[u8]) -> String;
     fn night_mode(&self) -> Option<bool>;
+    fn bypass_driving_lock(&self) -> bool {
+        true
+    }
     fn resolve_discovery_config(&self) -> ServiceDiscoveryConfig;
     fn on_established(&self);
     fn on_gave_up(&self);
@@ -87,6 +90,12 @@ enum TouchCmd {
         action_index: i32,
         action: i32,
     },
+    Key {
+        keycode: i32,
+        down: bool,
+    },
+    NightMode(bool),
+    Keepalive,
     Ping,
     Stop,
 }
@@ -118,6 +127,8 @@ pub struct AaSession {
 
     active_channel: Mutex<Option<Arc<AaTlsChannel<TcpStream, TcpStream>>>>,
     socket: Mutex<Option<TcpStream>>,
+    sensor_channel_open: AtomicBool,
+    last_night_sent: Mutex<Option<bool>>,
     cached_codec_config: Mutex<Option<Vec<u8>>>,
     cached_keyframe: Mutex<Option<Vec<u8>>>,
     av_ack_session: Mutex<HashMap<u8, i32>>,
@@ -148,6 +159,8 @@ impl AaSession {
             last_message_at_ms: AtomicI64::new(0),
             active_channel: Mutex::new(None),
             socket: Mutex::new(None),
+            sensor_channel_open: AtomicBool::new(false),
+            last_night_sent: Mutex::new(None),
             cached_codec_config: Mutex::new(None),
             cached_keyframe: Mutex::new(None),
             av_ack_session: Mutex::new(HashMap::new()),
@@ -236,6 +249,44 @@ impl AaSession {
                             action_index,
                             action,
                         } => me_touch.handle_send_touch(&pointers, action_index, action),
+                        TouchCmd::Key { keycode, down } => me_touch.handle_send_key(keycode, down),
+                        TouchCmd::NightMode(night) => {
+                            if let Some(ch) = me_touch
+                                .active_channel
+                                .lock()
+                                .unwrap_or_else(|e| e.into_inner())
+                                .clone()
+                            {
+                                *me_touch
+                                    .last_night_sent
+                                    .lock()
+                                    .unwrap_or_else(|e| e.into_inner()) = Some(night);
+                                me_touch.send_night_sensor(&ch, night);
+                            }
+                        }
+                        TouchCmd::Keepalive => {
+                            if let Some(ch) = me_touch
+                                .active_channel
+                                .lock()
+                                .unwrap_or_else(|e| e.into_inner())
+                                .clone()
+                            {
+                                if me_touch.sensor_channel_open.load(Ordering::SeqCst) {
+                                    me_touch.send_combined_parked_sensors(&ch);
+                                }
+                                if let Some(night) = me_touch.callbacks.night_mode() {
+                                    let mut guard = me_touch
+                                        .last_night_sent
+                                        .lock()
+                                        .unwrap_or_else(|e| e.into_inner());
+                                    if *guard != Some(night) {
+                                        *guard = Some(night);
+                                        drop(guard);
+                                        me_touch.send_night_sensor(&ch, night);
+                                    }
+                                }
+                            }
+                        }
                         TouchCmd::Ping => {
                             if let Some(ch) = me_touch
                                 .active_channel
@@ -417,6 +468,69 @@ impl AaSession {
         );
     }
 
+    pub fn send_key_tap(&self, keycode: i32) {
+        if self
+            .active_channel
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .is_none()
+        {
+            return;
+        }
+        if let Some(tx) = self
+            .touch_tx
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .as_ref()
+        {
+            let _ = tx.send(TouchCmd::Key {
+                keycode,
+                down: true,
+            });
+            let _ = tx.send(TouchCmd::Key {
+                keycode,
+                down: false,
+            });
+        }
+    }
+
+    pub fn push_night_mode(&self, night: bool) {
+        if self
+            .active_channel
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .is_none()
+        {
+            return;
+        }
+        if let Some(tx) = self
+            .touch_tx
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .as_ref()
+        {
+            let _ = tx.send(TouchCmd::NightMode(night));
+        }
+    }
+
+    fn handle_send_key(&self, keycode: i32, down: bool) {
+        let Some(ch) = self
+            .active_channel
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+        else {
+            return;
+        };
+        let report = encode_key_input_report(now_micros(), keycode, down);
+        let _ = ch.send_channel_specific(
+            AaServiceDiscovery::CHANNEL_INPUT_SOURCE as u8,
+            AaFraming::MSG_INPUT_REPORT,
+            &report,
+            &|line| self.callbacks.log(line),
+        );
+    }
+
     pub fn ping(&self) {
         if self
             .active_channel
@@ -491,7 +605,8 @@ impl AaSession {
             if self.ever_established.load(Ordering::SeqCst) {
                 attempt = 0;
             }
-            let delay = Duration::from_millis(self.config.retry_delay_ms);
+            let delay =
+                Duration::from_millis(backoff_delay_ms(attempt, self.config.retry_delay_ms));
             let step = Duration::from_millis(50);
             let mut waited = Duration::ZERO;
             while waited < delay && self.running.load(Ordering::SeqCst) {
@@ -515,6 +630,11 @@ impl AaSession {
     fn attempt_once(self: &Arc<Self>) -> bool {
         let result = self.attempt_inner();
         self.is_connection_active.store(false, Ordering::SeqCst);
+        self.sensor_channel_open.store(false, Ordering::SeqCst);
+        *self
+            .last_night_sent
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = None;
         *self
             .active_channel
             .lock()
@@ -636,9 +756,45 @@ impl AaSession {
         let mut index = 0usize;
         let mut last_ping_sent_at = now_millis();
         let mut night_sensor_started = false;
-        let mut night_sent: Option<bool> = None;
-        let mut parked_sensors_started: HashSet<i64> = HashSet::new();
         let mut phone_media_audio = false;
+
+        // Keepalive thread sends combined parked status every 2 s even while receive_message blocks
+        // on a static parked screen, preventing Android Auto from ever reverting to driving lock.
+        let keepalive_stop = Arc::new(AtomicBool::new(false));
+        let keepalive_stop_worker = Arc::clone(&keepalive_stop);
+        let me_keepalive = Arc::clone(self);
+        let _ = std::thread::Builder::new()
+            .name("AaSessionProbe-keepalive".to_string())
+            .spawn(move || {
+                while !keepalive_stop_worker.load(Ordering::SeqCst)
+                    && me_keepalive.running.load(Ordering::SeqCst)
+                {
+                    for _ in 0..10 {
+                        if keepalive_stop_worker.load(Ordering::SeqCst)
+                            || !me_keepalive.running.load(Ordering::SeqCst)
+                        {
+                            return;
+                        }
+                        std::thread::sleep(Duration::from_millis(200));
+                    }
+                    if let Some(tx) = me_keepalive
+                        .touch_tx
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .as_ref()
+                    {
+                        let _ = tx.send(TouchCmd::Keepalive);
+                    }
+                }
+            });
+
+        struct KeepaliveGuard(Arc<AtomicBool>);
+        impl Drop for KeepaliveGuard {
+            fn drop(&mut self) {
+                self.0.store(true, Ordering::SeqCst);
+            }
+        }
+        let _keepalive_guard = KeepaliveGuard(keepalive_stop);
 
         while (self.running.load(Ordering::SeqCst) || self.draining.load(Ordering::SeqCst))
             && (self.ever_established.load(Ordering::SeqCst) || index < self.config.max_messages)
@@ -649,10 +805,7 @@ impl AaSession {
                 last_ping_sent_at = loop_now;
                 self.send_ping(&channel);
                 if night_sensor_started {
-                    self.send_night_if_changed(&channel, &mut night_sent);
-                }
-                for &sensor_type in &parked_sensors_started {
-                    self.send_parked_sensor(&channel, sensor_type);
+                    self.send_night_if_changed(&channel);
                 }
             }
 
@@ -677,8 +830,6 @@ impl AaSession {
                     &message.payload,
                     phone_media_audio,
                     &mut night_sensor_started,
-                    &mut night_sent,
-                    &mut parked_sensors_started,
                 );
                 continue;
             }
@@ -785,7 +936,6 @@ impl AaSession {
         Ok(true)
     }
 
-    #[allow(clippy::too_many_arguments)]
     fn handle_service_message(
         self: &Arc<Self>,
         channel: &AaTlsChannel<TcpStream, TcpStream>,
@@ -793,8 +943,6 @@ impl AaSession {
         payload: &[u8],
         phone_media_audio: bool,
         night_sensor_started: &mut bool,
-        night_sent: &mut Option<bool>,
-        parked_sensors_started: &mut HashSet<i64>,
     ) {
         let ch_id = AaFraming::control_message_id(payload);
         let ch_body = if payload.len() >= 2 {
@@ -834,6 +982,10 @@ impl AaSession {
                     &resp,
                     &|line| self.callbacks.log(line),
                 );
+                if channel_id as i32 == AaServiceDiscovery::CHANNEL_SENSOR {
+                    self.sensor_channel_open.store(true, Ordering::SeqCst);
+                    self.send_combined_parked_sensors(channel);
+                }
             }
             Some(AaFraming::MSG_MEDIA_SETUP) => {
                 let max_unacked = match channel_id as i32 {
@@ -866,6 +1018,9 @@ impl AaSession {
                         &focus,
                         &|line| self.callbacks.log(line),
                     );
+                    if self.sensor_channel_open.load(Ordering::SeqCst) {
+                        self.send_combined_parked_sensors(channel);
+                    }
                 }
             }
             Some(AaFraming::MSG_MEDIA_START)
@@ -1058,13 +1213,13 @@ impl AaSession {
                         st,
                         SENSOR_SPEED | SENSOR_PARKING_BRAKE | SENSOR_GEAR | SENSOR_DRIVING_STATUS
                     ) {
-                        parked_sensors_started.insert(st);
+                        self.sensor_channel_open.store(true, Ordering::SeqCst);
                         self.callbacks
-                            .log(&format!("TX SENSOR_EVENT parked type={st}"));
-                        self.send_parked_sensor(channel, st);
+                            .log(&format!("TX SENSOR_EVENT parked (requested type={st})"));
+                        self.send_combined_parked_sensors(channel);
                     } else if st == SENSOR_NIGHT_MODE {
                         *night_sensor_started = true;
-                        self.send_night_if_changed(channel, night_sent);
+                        self.send_night_if_changed(channel);
                     }
                 }
             }
@@ -1091,18 +1246,24 @@ impl AaSession {
         }
     }
 
-    fn send_night_if_changed(
-        &self,
-        channel: &AaTlsChannel<TcpStream, TcpStream>,
-        night_sent: &mut Option<bool>,
-    ) {
+    fn send_night_if_changed(&self, channel: &AaTlsChannel<TcpStream, TcpStream>) {
         let Some(night) = self.callbacks.night_mode() else {
             return;
         };
-        if Some(night) == *night_sent {
-            return;
+        {
+            let mut guard = self
+                .last_night_sent
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            if *guard == Some(night) {
+                return;
+            }
+            *guard = Some(night);
         }
-        *night_sent = Some(night);
+        self.send_night_sensor(channel, night);
+    }
+
+    fn send_night_sensor(&self, channel: &AaTlsChannel<TcpStream, TcpStream>, night: bool) {
         self.callbacks
             .log(&format!("TX SENSOR_EVENT night={night}"));
         let batch = ProtobufWriter::new()
@@ -1119,19 +1280,19 @@ impl AaSession {
         }
     }
 
-    fn send_parked_sensor(&self, channel: &AaTlsChannel<TcpStream, TcpStream>, sensor_type: i64) {
-        let Some(batch) = build_parked_sensor_batch(sensor_type) else {
+    fn send_combined_parked_sensors(&self, channel: &AaTlsChannel<TcpStream, TcpStream>) {
+        if !self.callbacks.bypass_driving_lock() {
             return;
-        };
+        }
+        let batch = build_combined_parked_sensor_batch();
         if let Err(e) = channel.send_channel_specific(
             AaServiceDiscovery::CHANNEL_SENSOR as u8,
             AaFraming::MSG_SENSOR_EVENT,
             &batch,
             &|line| self.callbacks.log(line),
         ) {
-            self.callbacks.log(&format!(
-                "SENSOR_EVENT parked type={sensor_type} send failed: {e}"
-            ));
+            self.callbacks
+                .log(&format!("SENSOR_EVENT combined parked send failed: {e}"));
         }
     }
 
@@ -1260,6 +1421,48 @@ pub fn contains_idr(nal: &[u8]) -> bool {
         }
     }
     false
+}
+
+pub fn backoff_delay_ms(attempt: usize, max_delay_ms: u64) -> u64 {
+    const SCHEDULE_MS: [u64; 4] = [250, 500, 1_000, 2_000];
+    let idx = attempt.saturating_sub(1).min(SCHEDULE_MS.len() - 1);
+    SCHEDULE_MS[idx].min(max_delay_ms.max(250))
+}
+
+pub fn encode_key_input_report(timestamp_us: u64, keycode: i32, down: bool) -> Vec<u8> {
+    let key = ProtobufWriter::new()
+        .int(1, keycode)
+        .bool(2, down)
+        .bool(3, false)
+        .build();
+    let key_event = ProtobufWriter::new().message(1, &key).build();
+    ProtobufWriter::new()
+        .varint(1, timestamp_us)
+        .message(4, &key_event)
+        .build()
+}
+
+pub fn build_combined_parked_sensor_batch() -> Vec<u8> {
+    ProtobufWriter::new()
+        .message(
+            SENSOR_SPEED as u32,
+            &ProtobufWriter::new().int(1, 0).build(),
+        )
+        .message(
+            SENSOR_PARKING_BRAKE as u32,
+            &ProtobufWriter::new().bool(1, true).build(),
+        )
+        .message(
+            SENSOR_GEAR as u32,
+            &ProtobufWriter::new().int(1, GEAR_PARK).build(),
+        )
+        .message(
+            SENSOR_DRIVING_STATUS as u32,
+            &ProtobufWriter::new()
+                .int(1, DRIVING_STATUS_UNRESTRICTED)
+                .build(),
+        )
+        .build()
 }
 
 pub fn build_parked_sensor_batch(sensor_type: i64) -> Option<Vec<u8>> {
@@ -1641,5 +1844,37 @@ mod tests {
             (gear_inner[0].number, gear_inner[0].varint)
         );
         assert!(build_parked_sensor_batch(999).is_none());
+    }
+
+    #[test]
+    fn combined_parked_batch_includes_all_four_sensors() {
+        let batch = parse_fields(&build_combined_parked_sensor_batch()).unwrap();
+        let nums: Vec<u32> = batch.iter().map(|f| f.number).collect();
+        assert_eq!(vec![3, 7, 8, 13], nums);
+        let ds = parse_fields(batch[3].bytes.as_deref().unwrap()).unwrap();
+        assert_eq!((1, 0), (ds[0].number, ds[0].varint));
+    }
+
+    #[test]
+    fn encode_key_input_report_sets_keycode_and_down_state() {
+        let report = parse_fields(&encode_key_input_report(99_000, 4, true)).unwrap();
+        assert_eq!((1, 99_000), (report[0].number, report[0].varint));
+        assert_eq!(4, report[1].number);
+        let key_ev = parse_fields(report[1].bytes.as_deref().unwrap()).unwrap();
+        let key = parse_fields(key_ev[0].bytes.as_deref().unwrap()).unwrap();
+        assert_eq!(
+            vec![(1, 4u64), (2, 1u64), (3, 0u64)],
+            key.iter().map(|f| (f.number, f.varint)).collect::<Vec<_>>()
+        );
+    }
+
+    #[test]
+    fn backoff_delay_ramps_from_250_to_cap() {
+        assert_eq!(250, backoff_delay_ms(1, 2_000));
+        assert_eq!(500, backoff_delay_ms(2, 2_000));
+        assert_eq!(1_000, backoff_delay_ms(3, 2_000));
+        assert_eq!(2_000, backoff_delay_ms(4, 2_000));
+        assert_eq!(2_000, backoff_delay_ms(9, 2_000));
+        assert_eq!(500, backoff_delay_ms(4, 500));
     }
 }

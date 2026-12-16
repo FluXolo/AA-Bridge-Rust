@@ -9,9 +9,72 @@ import org.json.JSONObject
  */
 object CarProfiles {
     private const val PREFS_FILE = "car_profiles"
+    private const val ALIAS_FILE = "car_aliases"
+    private const val BINDINGS_FILE = "car_profile_bindings"
 
     private fun store(context: Context) = context.getSharedPreferences(PREFS_FILE, Context.MODE_PRIVATE)
+    private fun aliases(context: Context) = context.getSharedPreferences(ALIAS_FILE, Context.MODE_PRIVATE)
+    private fun bindings(context: Context) = context.getSharedPreferences(BINDINGS_FILE, Context.MODE_PRIVATE)
     private fun logger(context: Context) = dev.caraalink.diagnostics.DiagnosticLogger(context, "car-profiles")
+
+    fun getCarAlias(context: Context, carId: String): String? =
+        aliases(context).getString(carId, null)?.trim()?.takeIf { it.isNotEmpty() }
+
+    fun setCarAlias(context: Context, carId: String, alias: String) {
+        val clean = alias.trim()
+        aliases(context).edit().apply {
+            if (clean.isEmpty()) remove(carId) else putString(carId, clean)
+        }.apply()
+    }
+
+    fun listCarAliases(context: Context): Map<String, String> =
+        aliases(context).all.mapNotNull { (k, v) ->
+            val s = v?.toString()?.trim()
+            if (!s.isNullOrEmpty()) k to s else null
+        }.toMap()
+
+    fun resolveDisplayName(
+        context: Context,
+        carId: String?,
+        brand: String?,
+        model: String?,
+        fallback: String?,
+    ): String? {
+        if (!carId.isNullOrBlank()) {
+            getCarAlias(context, carId)?.let { return it }
+        }
+        val b = brand?.trim()?.takeIf { it.isNotEmpty() }
+        val m = model?.trim()?.takeIf { it.isNotEmpty() }
+        val combined = when {
+            b != null && m != null -> if (m.lowercase().startsWith(b.lowercase())) m else "$b $m"
+            m != null -> m
+            b != null -> b
+            else -> null
+        }
+        return combined ?: fallback?.trim()?.takeIf { it.isNotEmpty() }
+    }
+
+    fun bindProfileToCar(context: Context, carId: String, profileName: String?) {
+        bindings(context).edit().apply {
+            if (profileName.isNullOrBlank()) remove(carId) else putString(carId, profileName.trim())
+        }.apply()
+    }
+
+    fun profileForCar(context: Context, carId: String): String? =
+        bindings(context).getString(carId, null)?.takeIf { it.isNotBlank() }
+
+    fun autoApplyForCar(context: Context, carId: String?, displayName: String?): String? {
+        val available = listProfiles(context)
+        if (available.isEmpty()) return null
+        val bound = carId?.let { profileForCar(context, it) }
+        val target = bound?.takeIf { available.contains(it) }
+            ?: available.firstOrNull { name ->
+                (!displayName.isNullOrBlank() && name.equals(displayName, ignoreCase = true)) ||
+                    (!carId.isNullOrBlank() && name.equals(carId, ignoreCase = true))
+            }
+            ?: return null
+        return if (loadProfile(context, target)) target else null
+    }
 
     fun listProfiles(context: Context): List<String> =
         store(context).all.keys.sorted()

@@ -136,6 +136,12 @@ impl AaServiceDiscovery {
     pub const AUDIO_STREAM_SYSTEM: i32 = 2;
     pub const AUDIO_STREAM_MEDIA: i32 = 3;
 
+    pub const KEYCODE_BACK: i32 = 4;
+    pub const KEYCODE_MEDIA_PLAY_PAUSE: i32 = 85;
+    pub const KEYCODE_MEDIA_NEXT: i32 = 87;
+    pub const KEYCODE_MEDIA_PREVIOUS: i32 = 88;
+    pub const KEYCODE_VOICE_ASSIST: i32 = 231;
+
     pub const DRIVER_POSITION_LEFT: i32 = 0;
 
     pub const SENSOR_LOCATION: i32 = 1;
@@ -274,7 +280,14 @@ impl AaServiceDiscovery {
             .int(2, config.touch_height)
             .build();
 
-        let input_source = ProtobufWriter::new().message(2, &touchscreen).build();
+        let input_source = ProtobufWriter::new()
+            .int(1, Self::KEYCODE_BACK)
+            .int(1, Self::KEYCODE_MEDIA_PLAY_PAUSE)
+            .int(1, Self::KEYCODE_MEDIA_NEXT)
+            .int(1, Self::KEYCODE_MEDIA_PREVIOUS)
+            .int(1, Self::KEYCODE_VOICE_ASSIST)
+            .message(2, &touchscreen)
+            .build();
 
         let audio_config = ProtobufWriter::new()
             .int(
@@ -358,10 +371,6 @@ impl AaServiceDiscovery {
                     .build(),
             )
             .message(1, &ProtobufWriter::new().int(1, Self::SENSOR_GEAR).build())
-            .message(
-                1,
-                &ProtobufWriter::new().int(1, Self::SENSOR_LOCATION).build(),
-            )
             .message(
                 1,
                 &ProtobufWriter::new()
@@ -575,6 +584,45 @@ mod tests {
                 types.contains(&expected),
                 "missing sensor {expected} in {types:?}"
             );
+        }
+        assert!(
+            !types.contains(&AaServiceDiscovery::SENSOR_LOCATION),
+            "SENSOR_LOCATION should not be advertised without real HU GPS"
+        );
+
+        let input_svc = response
+            .iter()
+            .filter(|f| f.number == 1)
+            .map(|f| parse_fields(f.bytes.as_deref().unwrap()).unwrap())
+            .find(|svc| {
+                svc.iter().any(|f| {
+                    f.number == 1 && f.varint == AaServiceDiscovery::CHANNEL_INPUT_SOURCE as u64
+                })
+            })
+            .unwrap();
+        let input_cfg = parse_fields(
+            input_svc
+                .iter()
+                .find(|f| f.number == 4)
+                .unwrap()
+                .bytes
+                .as_deref()
+                .unwrap(),
+        )
+        .unwrap();
+        let keycodes: Vec<i32> = input_cfg
+            .iter()
+            .filter(|f| f.number == 1)
+            .map(|f| f.varint as i32)
+            .collect();
+        for kc in [
+            AaServiceDiscovery::KEYCODE_BACK,
+            AaServiceDiscovery::KEYCODE_MEDIA_PLAY_PAUSE,
+            AaServiceDiscovery::KEYCODE_MEDIA_NEXT,
+            AaServiceDiscovery::KEYCODE_MEDIA_PREVIOUS,
+            AaServiceDiscovery::KEYCODE_VOICE_ASSIST,
+        ] {
+            assert!(keycodes.contains(&kc), "missing keycode {kc}");
         }
     }
 }

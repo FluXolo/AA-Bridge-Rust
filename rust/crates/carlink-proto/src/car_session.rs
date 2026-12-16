@@ -5,17 +5,19 @@ use std::io::{Read, Write};
 use std::net::{Ipv4Addr, SocketAddr, TcpListener};
 use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
 use std::sync::{Arc, Mutex, Weak};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde_json::Value;
 
 use crate::adb::AdbTransport;
 use crate::mirror::{
     CaptureConfig, MirrorControlChannel, MirrorDataChannel, MirrorHost, MirrorStream,
-    StreamHandler, StreamRouter,
+    StreamHandler, StreamRouter, KEYCODE_BACK, KEYCODE_MEDIA_NEXT, KEYCODE_MEDIA_PLAY_PAUSE,
+    KEYCODE_MEDIA_PREVIOUS, KEYCODE_VOICE_ASSIST,
 };
 use crate::pxc::{ClientInfoDevice, PxcChannel};
 use crate::qd::{PhoneDisplayInfo, QdTransport};
+use crate::qd_wifi::QdWifiTransport;
 use crate::socket_transport::{CarTransport, SocketTransport};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -124,13 +126,23 @@ pub trait CarSessionCallbacks: Send + Sync + 'static {
     fn verbose_logging(&self) -> bool;
     fn hex_preview(&self, data: &[u8]) -> String;
     fn video_bitrate_kbps(&self) -> i32;
+    fn adaptive_bitrate_enabled(&self) -> bool {
+        true
+    }
     fn query_gps_json(&self) -> Vec<u8>;
     fn check_network_json(&self) -> Vec<u8>;
-    fn on_client_info(&self, car_brand: Option<String>);
+    fn on_client_info(
+        &self,
+        car_brand: Option<String>,
+        car_model: Option<String>,
+        car_id: Option<String>,
+    );
     fn on_configure_encoder(&self, width: i32, height: i32, fps: i32, bit_rate: i32);
+    fn on_update_bitrate(&self, _bit_rate_bps: i32) {}
     fn on_request_key_frame(&self);
     fn on_display_touch(&self, action: i32, x: f32, y: f32);
     fn on_display_redraw(&self);
+    fn on_car_key(&self, _android_keycode: i32) {}
     fn on_close_aa(&self);
     fn on_streaming(&self);
     fn on_transport_closed(&self, reason: &str);
@@ -138,9 +150,107 @@ pub trait CarSessionCallbacks: Send + Sync + 'static {
     fn on_mirror_frame_dropped(&self, count: u64);
 }
 
+#[derive(Debug, Clone)]
+pub struct AdaptiveBitrate {
+    base_bps: i32,
+    current_bps: i32,
+    min_bps: i32,
+    last_adjust_at: Instant,
+    clean_since: Instant,
+}
+
+impl AdaptiveBitrate {
+    pub fn new(base_bps: i32, now: Instant) -> Self {
+        let clamped = base_bps.max(1_000_000);
+        Self {
+            base_bps: clamped,
+            current_bps: clamped,
+            min_bps: 2_500_000.min(clamped),
+            last_adjust_at: now - Duration::from_secs(10),
+            clean_since: now,
+        }
+    }
+
+    pub fn current_bps(&self) -> i32 {
+        self.current_bps
+    }
+
+    pub fn on_congestion(&mut self, now: Instant) -> Option<i32> {
+        self.clean_since = now;
+        if now.duration_since(self.last_adjust_at) < Duration::from_secs(2) {
+            return None;
+        }
+        let next = ((self.current_bps as i64 * 3) / 4) as i32;
+        let clamped = next.max(self.min_bps);
+        self.last_adjust_at = now;
+        if clamped < self.current_bps {
+            self.current_bps = clamped;
+            Some(clamped)
+        } else {
+            None
+        }
+    }
+
+    pub fn on_healthy(&mut self, now: Instant) -> Option<i32> {
+        if self.current_bps >= self.base_bps {
+            return None;
+        }
+        if now.duration_since(self.clean_since) < Duration::from_secs(5)
+            || now.duration_since(self.last_adjust_at) < Duration::from_secs(3)
+        {
+            return None;
+        }
+        let step = ((self.current_bps as i64 * 15) / 100).max(250_000) as i32;
+        let next = (self.current_bps + step).min(self.base_bps);
+        self.last_adjust_at = now;
+        if next > self.current_bps {
+            self.current_bps = next;
+            Some(next)
+        } else {
+            None
+        }
+    }
+}
+
+pub fn parse_pxc_client_info(info: &Value) -> (Option<String>, Option<String>, Option<String>) {
+    let pick = |keys: &[&str]| -> Option<String> {
+        keys.iter().find_map(|k| {
+            info.get(*k)
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string)
+        })
+    };
+    let brand = pick(&["carBrand", "brand"]);
+    let model = pick(&[
+        "carModel",
+        "carName",
+        "carType",
+        "deviceName",
+        "huModel",
+        "model",
+    ]);
+    let clean_model = match (&brand, model) {
+        (Some(b), Some(m)) => {
+            if m.to_lowercase().starts_with(&b.to_lowercase()) {
+                Some(m)
+            } else {
+                Some(format!("{b} {m}"))
+            }
+        }
+        (None, Some(m)) => Some(m),
+        (Some(b), None) => Some(b.clone()),
+        (None, None) => None,
+    };
+    let car_id = pick(&["carUUID", "carId", "deviceId", "uuid"]).or_else(|| clean_model.clone());
+    (brand, clean_model, car_id)
+}
+
 struct FrameState {
     config: Option<CaptureConfig>,
     last_bit_rate: i32,
+    adaptive: AdaptiveBitrate,
     encoder_active: bool,
     encoder_w: i32,
     encoder_h: i32,
@@ -181,6 +291,7 @@ impl CarSession {
             frame_state: Mutex::new(FrameState {
                 config: None,
                 last_bit_rate: -1,
+                adaptive: AdaptiveBitrate::new(8_000_000, Instant::now()),
                 encoder_active: false,
                 encoder_w: 0,
                 encoder_h: 0,
@@ -266,6 +377,30 @@ impl CarSession {
         sock
     }
 
+    pub fn start_wireless_qd(self: &Arc<Self>) -> Arc<QdWifiTransport> {
+        let display = PhoneDisplayInfo {
+            width_px: self.device.display_width_px,
+            height_px: self.device.display_height_px,
+            sdk_int: self.device.sdk_int,
+            manufacturer: self.device.brand.clone(),
+            model: self.device.model.clone(),
+        };
+        let me = Arc::clone(self);
+        let cb_log = Arc::clone(&self.callbacks);
+        let cb_bytes = Arc::clone(&self.callbacks);
+        let qd_wifi = QdWifiTransport::new(
+            display,
+            Arc::clone(self) as Arc<dyn MirrorHost>,
+            Arc::new(move |line| cb_log.log(line)),
+            Arc::new(move |dir, b| cb_bytes.log_bytes(dir, b)),
+            Box::new(move |reason| me.on_transport_closed(reason)),
+        );
+        qd_wifi.start();
+        *self.transport.lock().unwrap_or_else(|e| e.into_inner()) =
+            Some(Arc::clone(&qd_wifi) as Arc<dyn CarTransport>);
+        qd_wifi
+    }
+
     fn build_channel_router(self: &Arc<Self>) -> StreamRouter {
         let me_for_lookup_pxc = Arc::downgrade(self);
         let cb_pxc_log = Arc::clone(&self.callbacks);
@@ -284,13 +419,8 @@ impl CarSession {
             }),
             Box::new(move |line| cb_pxc_log.log(line)),
             Box::new(move |info: &Value| {
-                let brand = info
-                    .get("carBrand")
-                    .and_then(|v| v.as_str())
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                    .map(str::to_string);
-                cb_pxc_info.on_client_info(brand);
+                let (brand, model, id) = parse_pxc_client_info(info);
+                cb_pxc_info.on_client_info(brand, model, id);
             }),
             Box::new(move |cmd| match cmd {
                 0x10430 => Some(cb_pxc_reply.query_gps_json()),
@@ -408,6 +538,9 @@ impl CarSession {
         }
         let mut request_key = false;
         let mut dropped_count = 0u64;
+        let mut new_bitrate: Option<i32> = None;
+        let adaptive_on = self.callbacks.adaptive_bitrate_enabled();
+        let now = Instant::now();
         {
             let mut fs = self.frame_state.lock().unwrap_or_else(|e| e.into_inner());
             fs.frames_encoded += 1;
@@ -439,9 +572,10 @@ impl CarSession {
                 if fs.pending_requests > 0 {
                     fs.pending_requests -= 1;
                     Self::send_frame_locked(&mut fs, &*stream, data, &*self.callbacks);
-                    return;
-                }
-                if fs.pull_queue.len() >= Self::MAX_PULL_QUEUE {
+                    if adaptive_on {
+                        new_bitrate = fs.adaptive.on_healthy(now);
+                    }
+                } else if fs.pull_queue.len() >= Self::MAX_PULL_QUEUE {
                     if !is_key {
                         fs.waiting_for_key = true;
                         request_key = true;
@@ -450,22 +584,34 @@ impl CarSession {
                         fs.pull_queue.clear();
                         fs.pull_queue.push_back(data.to_vec());
                     }
+                    if adaptive_on {
+                        new_bitrate = fs.adaptive.on_congestion(now);
+                    }
                 } else {
                     fs.pull_queue.push_back(data.to_vec());
                 }
-            } else {
-                if stream.backlog_age_ms() > Self::MAX_PUSH_LAG_MS {
-                    if !is_key {
-                        fs.waiting_for_key = true;
-                        request_key = true;
-                    } else {
-                        stream.clear_backlog();
-                        Self::send_frame_locked(&mut fs, &*stream, data, &*self.callbacks);
-                    }
+            } else if stream.backlog_age_ms() > Self::MAX_PUSH_LAG_MS {
+                if !is_key {
+                    fs.waiting_for_key = true;
+                    request_key = true;
                 } else {
+                    stream.clear_backlog();
                     Self::send_frame_locked(&mut fs, &*stream, data, &*self.callbacks);
                 }
+                if adaptive_on {
+                    new_bitrate = fs.adaptive.on_congestion(now);
+                }
+            } else {
+                Self::send_frame_locked(&mut fs, &*stream, data, &*self.callbacks);
+                if adaptive_on {
+                    new_bitrate = fs.adaptive.on_healthy(now);
+                }
             }
+        }
+        if let Some(bps) = new_bitrate {
+            self.callbacks
+                .log(&format!("adaptive bitrate -> {} kbps", bps / 1000));
+            self.callbacks.on_update_bitrate(bps);
         }
         if dropped_count > 0 {
             self.callbacks.on_mirror_frame_dropped(dropped_count);
@@ -562,6 +708,7 @@ impl MirrorHost for CarSession {
             }
             fs.config = Some(config);
             fs.last_bit_rate = bit_rate;
+            fs.adaptive = AdaptiveBitrate::new(bit_rate, Instant::now());
             fs.encoder_w = ew;
             fs.encoder_h = eh;
             fs.codec_config = None;
@@ -598,11 +745,24 @@ impl MirrorHost for CarSession {
 
     fn on_key(&self, key: i32) {
         self.callbacks.log(&format!("car key {key}"));
-        if key == MirrorControlChannel::<Self>::KEY_HOME
-            || key == MirrorControlChannel::<Self>::KEY_BACK
-        {
+        if key == MirrorControlChannel::<Self>::KEY_HOME {
             self.callbacks.on_close_aa();
+        } else if key == MirrorControlChannel::<Self>::KEY_BACK {
+            self.callbacks.on_car_key(KEYCODE_BACK);
+        } else if matches!(
+            key,
+            KEYCODE_BACK
+                | KEYCODE_MEDIA_PLAY_PAUSE
+                | KEYCODE_MEDIA_NEXT
+                | KEYCODE_MEDIA_PREVIOUS
+                | KEYCODE_VOICE_ASSIST
+        ) {
+            self.callbacks.on_car_key(key);
         }
+    }
+
+    fn on_car_info(&self, brand: Option<String>, model: Option<String>, car_id: Option<String>) {
+        self.callbacks.on_client_info(brand, model, car_id);
     }
 
     fn on_data_stream_open(&self, stream: Arc<dyn MirrorStream>) {
@@ -717,7 +877,13 @@ mod tests {
         fn check_network_json(&self) -> Vec<u8> {
             br#"{"status":1}"#.to_vec()
         }
-        fn on_client_info(&self, _car_brand: Option<String>) {}
+        fn on_client_info(
+            &self,
+            _car_brand: Option<String>,
+            _car_model: Option<String>,
+            _car_id: Option<String>,
+        ) {
+        }
         fn on_configure_encoder(&self, _w: i32, _h: i32, _fps: i32, _br: i32) {}
         fn on_request_key_frame(&self) {}
         fn on_display_touch(&self, _action: i32, _x: f32, _y: f32) {}
@@ -788,5 +954,96 @@ mod tests {
         let written = stream.written.lock().unwrap();
         assert_eq!(1, written.len());
         assert_eq!(20, written[0].len()); // (4+6) + (4+6)
+    }
+
+    #[test]
+    fn adaptive_bitrate_steps_down_and_recovers() {
+        let t0 = Instant::now();
+        let mut ab = AdaptiveBitrate::new(8_000_000, t0);
+        let d1 = ab.on_congestion(t0).unwrap();
+        assert_eq!(6_000_000, d1);
+        // Too soon -> no double step-down within 2 s
+        assert!(ab.on_congestion(t0 + Duration::from_secs(1)).is_none());
+        let d2 = ab.on_congestion(t0 + Duration::from_secs(2)).unwrap();
+        assert_eq!(4_500_000, d2);
+        // Clean window < 5 s -> no ramp yet
+        assert!(ab.on_healthy(t0 + Duration::from_secs(6)).is_none());
+        // Clean >= 5 s after last congestion -> ramps up
+        let u1 = ab.on_healthy(t0 + Duration::from_secs(8)).unwrap();
+        assert!(u1 > 4_500_000 && u1 <= 8_000_000);
+    }
+
+    #[test]
+    fn pxc_client_info_deduplicates_brand_and_model() {
+        let val = serde_json::json!({
+            "carBrand": "Geely",
+            "carModel": "Geely Emgrand 2027",
+            "carUUID": "geely-uuid"
+        });
+        let (b, m, id) = parse_pxc_client_info(&val);
+        assert_eq!(Some("Geely".to_string()), b);
+        assert_eq!(Some("Geely Emgrand 2027".to_string()), m);
+        assert_eq!(Some("geely-uuid".to_string()), id);
+
+        let val2 = serde_json::json!({
+            "carBrand": "Geely",
+            "carName": "Emgrand",
+        });
+        let (_, m2, _) = parse_pxc_client_info(&val2);
+        assert_eq!(Some("Geely Emgrand".to_string()), m2);
+    }
+
+    #[test]
+    fn key_back_forwards_to_aa_while_key_home_closes() {
+        struct RecCb {
+            keys: Mutex<Vec<i32>>,
+            closed: AtomicBool,
+        }
+        impl CarSessionCallbacks for RecCb {
+            fn log(&self, _line: &str) {}
+            fn log_bytes(&self, _dir: &str, _bytes: &[u8]) {}
+            fn verbose_logging(&self) -> bool {
+                false
+            }
+            fn hex_preview(&self, _data: &[u8]) -> String {
+                String::new()
+            }
+            fn video_bitrate_kbps(&self) -> i32 {
+                8000
+            }
+            fn query_gps_json(&self) -> Vec<u8> {
+                Vec::new()
+            }
+            fn check_network_json(&self) -> Vec<u8> {
+                Vec::new()
+            }
+            fn on_client_info(&self, _: Option<String>, _: Option<String>, _: Option<String>) {}
+            fn on_configure_encoder(&self, _: i32, _: i32, _: i32, _: i32) {}
+            fn on_request_key_frame(&self) {}
+            fn on_display_touch(&self, _: i32, _: f32, _: f32) {}
+            fn on_display_redraw(&self) {}
+            fn on_car_key(&self, android_keycode: i32) {
+                self.keys.lock().unwrap().push(android_keycode);
+            }
+            fn on_close_aa(&self) {
+                self.closed.store(true, Ordering::SeqCst);
+            }
+            fn on_streaming(&self) {}
+            fn on_transport_closed(&self, _reason: &str) {}
+            fn on_mirror_frame_stats(&self, _size: usize) {}
+            fn on_mirror_frame_dropped(&self, _count: u64) {}
+        }
+
+        let cb = Arc::new(RecCb {
+            keys: Mutex::new(Vec::new()),
+            closed: AtomicBool::new(false),
+        });
+        let session = CarSession::new(DeviceInfo::default(), cb.clone());
+        session.on_key(MirrorControlChannel::<CarSession>::KEY_BACK);
+        assert_eq!(vec![KEYCODE_BACK], *cb.keys.lock().unwrap());
+        assert!(!cb.closed.load(Ordering::SeqCst));
+
+        session.on_key(MirrorControlChannel::<CarSession>::KEY_HOME);
+        assert!(cb.closed.load(Ordering::SeqCst));
     }
 }

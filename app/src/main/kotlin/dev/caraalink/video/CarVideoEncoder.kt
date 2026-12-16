@@ -19,6 +19,7 @@ class CarVideoEncoder(
     val height: Int,
     private val fps: Int,
     private val bitRate: Int,
+    private val highProfile: Boolean = false,
     private val onFrame: (data: ByteArray, isConfig: Boolean, isKey: Boolean) -> Unit,
     /** The session log file; some phones (vivo) cut off the app's logcat seconds after launch. */
     private val log: (String) -> Unit,
@@ -78,12 +79,30 @@ class CarVideoEncoder(
             }
         }
         val handler = Handler(thread.looper)
-        codec.setCallback(callback, handler)
-        try {
-            codec.configure(format, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
-        } catch (e: Exception) {
+        val profiles = if (highProfile) {
+            listOf(
+                MediaCodecInfo.CodecProfileLevel.AVCProfileHigh,
+                MediaCodecInfo.CodecProfileLevel.AVCProfileMain,
+                MediaCodecInfo.CodecProfileLevel.AVCProfileBaseline,
+            )
+        } else {
+            listOf(MediaCodecInfo.CodecProfileLevel.AVCProfileBaseline)
+        }
+        var configured = false
+        for (profile in profiles) {
+            format.setInteger(MediaFormat.KEY_PROFILE, profile)
+            try {
+                codec.setCallback(callback, handler)
+                codec.configure(format, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
+                configured = true
+                break
+            } catch (_: Exception) {
+                runCatching { codec.reset() }
+            }
+        }
+        if (!configured) {
             // Some encoders reject the baseline/level/low-latency hints; retry plain.
-            log("encoder configure with hints failed, retrying plain: $e")
+            log("encoder configure with hints failed, retrying plain")
             listOf(
                 MediaFormat.KEY_PROFILE, MediaFormat.KEY_LEVEL, MediaFormat.KEY_LOW_LATENCY,
                 MediaFormat.KEY_BITRATE_MODE, MediaFormat.KEY_MAX_B_FRAMES,
@@ -94,7 +113,14 @@ class CarVideoEncoder(
         }
         inputSurface = codec.createInputSurface()
         codec.start()
-        log("encoder started: ${codec.name} ${width}x$height ${fps}fps ${bitRate}bps")
+        log("encoder started: ${codec.name} ${width}x$height ${fps}fps ${bitRate}bps highProfile=$highProfile")
+    }
+
+    fun updateBitrate(newBitRateBps: Int) {
+        if (released || newBitRateBps <= 0) return
+        runCatching {
+            codec.setParameters(Bundle().apply { putInt(MediaCodec.PARAMETER_KEY_VIDEO_BITRATE, newBitRateBps) })
+        }
     }
 
     fun requestKeyFrame() {

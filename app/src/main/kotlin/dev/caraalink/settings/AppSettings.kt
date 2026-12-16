@@ -17,6 +17,8 @@ object AppSettings {
     enum class AaAudioRoute { BT_PREFERRED, DEVICE_ONLY, PHONE_DIRECT }
     enum class CarOrientation { AUTO, LANDSCAPE, PORTRAIT }
     enum class AaFillMode { FIT, FILL }
+    enum class NightModePref { AUTO_SOLAR, FOLLOW_PHONE, ALWAYS_DARK, ALWAYS_LIGHT }
+    enum class WirelessMode { QDLINK_WIFI, CARBITLINK_P2P }
 
     private fun prefs(context: Context) =
         PreferenceManager.getDefaultSharedPreferences(context)
@@ -174,4 +176,72 @@ object AppSettings {
 
     fun updateAutoCheck(context: Context): Boolean =
         prefs(context).getBoolean("update_auto_check", true)
+
+    fun bypassDrivingLock(context: Context): Boolean =
+        prefs(context).getBoolean("bypass_driving_lock", true)
+    fun setBypassDrivingLock(context: Context, value: Boolean) =
+        prefs(context).edit().putBoolean("bypass_driving_lock", value).apply()
+
+    fun nightModePref(context: Context): NightModePref =
+        when (prefs(context).getString("night_mode_pref", "auto_solar")) {
+            "follow_phone" -> NightModePref.FOLLOW_PHONE
+            "always_dark" -> NightModePref.ALWAYS_DARK
+            "always_light" -> NightModePref.ALWAYS_LIGHT
+            else -> NightModePref.AUTO_SOLAR
+        }
+    fun setNightModePref(context: Context, mode: NightModePref) {
+        val v = when (mode) {
+            NightModePref.AUTO_SOLAR -> "auto_solar"
+            NightModePref.FOLLOW_PHONE -> "follow_phone"
+            NightModePref.ALWAYS_DARK -> "always_dark"
+            NightModePref.ALWAYS_LIGHT -> "always_light"
+        }
+        prefs(context).edit().putString("night_mode_pref", v).apply()
+    }
+
+    fun adaptiveBitrate(context: Context): Boolean =
+        prefs(context).getBoolean("adaptive_bitrate", true)
+    fun setAdaptiveBitrate(context: Context, value: Boolean) =
+        prefs(context).edit().putBoolean("adaptive_bitrate", value).apply()
+
+    fun h264HighProfile(context: Context): Boolean =
+        prefs(context).getBoolean("h264_high_profile", false)
+    fun setH264HighProfile(context: Context, value: Boolean) =
+        prefs(context).edit().putBoolean("h264_high_profile", value).apply()
+
+    fun btAutoConnectEnabled(context: Context): Boolean =
+        prefs(context).getBoolean("bt_auto_connect_enabled", false)
+    fun setBtAutoConnectEnabled(context: Context, value: Boolean) =
+        prefs(context).edit().putBoolean("bt_auto_connect_enabled", value).apply()
+
+    fun btAutoConnectAddress(context: Context): String? =
+        prefs(context).getString("bt_auto_connect_address", null)?.takeIf { it.isNotBlank() }
+    fun btAutoConnectName(context: Context): String? =
+        prefs(context).getString("bt_auto_connect_name", null)?.takeIf { it.isNotBlank() }
+    fun setBtAutoConnectDevice(context: Context, name: String?, address: String?) {
+        prefs(context).edit()
+            .putString("bt_auto_connect_name", name)
+            .putString("bt_auto_connect_address", address)
+            .apply()
+    }
+
+    fun autoApplyCarProfile(context: Context): Boolean =
+        prefs(context).getBoolean("auto_apply_car_profile", true)
+    fun setAutoApplyCarProfile(context: Context, value: Boolean) =
+        prefs(context).edit().putBoolean("auto_apply_car_profile", value).apply()
+
+    fun showHomeLiveStats(context: Context): Boolean =
+        prefs(context).getBoolean("show_home_live_stats", true)
+    fun setShowHomeLiveStats(context: Context, value: Boolean) =
+        prefs(context).edit().putBoolean("show_home_live_stats", value).apply()
+
+    fun wirelessMode(context: Context): WirelessMode =
+        when (prefs(context).getString("wireless_mode", "qdlink_wifi")) {
+            "carbitlink_p2p" -> WirelessMode.CARBITLINK_P2P
+            else -> WirelessMode.QDLINK_WIFI
+        }
+    fun setWirelessMode(context: Context, mode: WirelessMode) {
+        val v = if (mode == WirelessMode.CARBITLINK_P2P) "carbitlink_p2p" else "qdlink_wifi"
+        prefs(context).edit().putString("wireless_mode", v).apply()
+    }
 }

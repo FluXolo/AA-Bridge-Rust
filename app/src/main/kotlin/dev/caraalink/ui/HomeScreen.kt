@@ -1,11 +1,21 @@
 package dev.caraalink.ui
 
+import android.app.AlertDialog
+import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
+import android.net.Uri
 import android.os.Handler
 import android.os.Looper
+import android.os.PowerManager
 import android.provider.Settings
+import android.widget.EditText
 import android.widget.Toast
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -24,6 +34,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.Warning
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -60,8 +71,10 @@ import dev.caraalink.connection.ConnectionSnapshot
 import dev.caraalink.connection.ConnectionStateHolder
 import dev.caraalink.connection.WirelessPhase
 import dev.caraalink.diagnostics.DiagnosticLogger
+import dev.caraalink.diagnostics.PerfStats
 import dev.caraalink.service.UsbLinkForegroundService
 import dev.caraalink.settings.AppSettings
+import dev.caraalink.settings.CarProfiles
 import dev.caraalink.ui.theme.Dash
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -121,7 +134,44 @@ fun startWireless(context: Context, address: String? = null, name: String? = nul
     context.startForegroundService(intent)
 }
 
+/** Starts native QDLink wireless UDP 18463 listener (works over 2.4 GHz Hotspot / Car Wi-Fi). */
+fun startWirelessQd(context: Context) {
+    val intent = Intent(context, UsbLinkForegroundService::class.java)
+        .setAction(UsbLinkForegroundService.ACTION_START_WIRELESS_QD)
+    context.startForegroundService(intent)
+}
+
+fun openHotspotSettings(context: Context) {
+    val tether = Intent().apply {
+        component = ComponentName("com.android.settings", "com.android.settings.TetherSettings")
+        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+    }
+    runCatching { context.startActivity(tether) }.onFailure {
+        runCatching {
+            context.startActivity(Intent(Settings.ACTION_WIRELESS_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        }
+    }
+}
+
+fun openBatteryOptimizationSettings(context: Context) {
+    val req = Intent(
+        Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
+        Uri.parse("package:${context.packageName}"),
+    ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+    runCatching { context.startActivity(req) }.onFailure {
+        runCatching {
+            context.startActivity(
+                Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+            )
+        }
+    }
+}
+
 private fun retryWireless(context: Context, connection: ConnectionSnapshot) {
+    if (connection.wirelessProtocol?.startsWith("QDLink") == true) {
+        startWirelessQd(context)
+        return
+    }
     val car = carToRetry(connection, AppSettings.wirelessCar(context))
     startWireless(context, car?.address, car?.name)
 }
@@ -133,19 +183,29 @@ private fun stopLink(context: Context) {
 @Composable
 fun HomeScreen(onOpenSettings: () -> Unit, onOpenNearby: () -> Unit) {
     val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     val serverRunning = rememberServerRunning()
     val connection = rememberConnection()
     val carConnected = connection.phase.isCarConnected()
+    val isQdWifi = connection.wirelessProtocol?.startsWith("QDLink") == true
     val state = homeState(serverRunning, carConnected, connection.wireless)
     val searchName = carToRetry(connection, AppSettings.wirelessCar(context))?.name
     val carName = connection.carName ?: searchName ?: stringResource(R.string.state_connected)
     val alert = state == HomeState.NEEDS_TAP || state == HomeState.NOT_FOUND || state == HomeState.WIFI_OFF
 
     var shizukuTick by remember { mutableIntStateOf(0) }
+    var ignoringBattery by remember { mutableStateOf(true) }
+    var liveStats by remember { mutableStateOf("") }
+    val showStats = carConnected && AppSettings.showHomeLiveStats(context)
+
     val lifecycleOwner = LocalLifecycleOwner.current
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, ev ->
-            if (ev == Lifecycle.Event.ON_RESUME) shizukuTick++
+            if (ev == Lifecycle.Event.ON_RESUME) {
+                shizukuTick++
+                val pm = context.getSystemService(PowerManager::class.java)
+                ignoringBattery = pm?.isIgnoringBatteryOptimizations(context.packageName) ?: true
+            }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
         val permListener = Shizuku.OnRequestPermissionResultListener { _, _ -> shizukuTick++ }
@@ -153,6 +213,16 @@ fun HomeScreen(onOpenSettings: () -> Unit, onOpenNearby: () -> Unit) {
         onDispose {
             lifecycleOwner.lifecycle.removeObserver(observer)
             runCatching { Shizuku.removeRequestPermissionResultListener(permListener) }
+        }
+    }
+    LaunchedEffect(showStats) {
+        if (!showStats) {
+            liveStats = ""
+        } else {
+            while (true) {
+                liveStats = PerfStats.summary()
+                delay(1_000L)
+            }
         }
     }
     val shizukuStatus = remember(shizukuTick) { HeadUnitAutoStart.status(context) }
@@ -193,13 +263,19 @@ fun HomeScreen(onOpenSettings: () -> Unit, onOpenNearby: () -> Unit) {
                     HeadUnitAutoStart.Status.NO_ANDROID_AUTO -> onOpenSettings()
                 }
             },
-            modifier = Modifier.padding(horizontal = 20.dp, vertical = 6.dp),
+            modifier = Modifier.padding(horizontal = 20.dp, vertical = 4.dp),
         )
+        AnimatedVisibility(visible = !ignoringBattery) {
+            BatteryGuardCard(
+                onClick = { openBatteryOptimizationSettings(context) },
+                modifier = Modifier.padding(horizontal = 20.dp, vertical = 4.dp),
+            )
+        }
         Column(
             Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 24.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
-            Spacer(Modifier.height(20.dp))
+            Spacer(Modifier.height(14.dp))
             val car = painterResource(R.drawable.ic_car)
             val warning = rememberVectorPainter(Icons.Rounded.Warning)
             when (state) {
@@ -211,12 +287,13 @@ fun HomeScreen(onOpenSettings: () -> Unit, onOpenNearby: () -> Unit) {
                 HomeState.NOT_FOUND -> StatusRing(RingMode.ALERT, warning, stringResource(R.string.ring_not_found))
                 HomeState.WIFI_OFF -> StatusRing(RingMode.ALERT, warning, stringResource(R.string.ring_wifi_off))
             }
-            Spacer(Modifier.height(22.dp))
+            Spacer(Modifier.height(18.dp))
             val title = when (state) {
                 HomeState.READY -> stringResource(R.string.home_ready_title)
                 HomeState.NEEDS_TAP -> stringResource(R.string.home_needs_tap_title)
                 HomeState.CONNECTED -> carName
-                HomeState.SEARCHING, HomeState.CONNECTING -> searchName ?: stringResource(R.string.nearby_your_car)
+                HomeState.SEARCHING -> if (isQdWifi) stringResource(R.string.home_qd_wifi_searching_title) else (searchName ?: stringResource(R.string.nearby_your_car))
+                HomeState.CONNECTING -> searchName ?: stringResource(R.string.home_connecting_title)
                 HomeState.NOT_FOUND -> if (connection.wireless == WirelessPhase.FAILED) {
                     stringResource(R.string.home_failed_title, searchName ?: "")
                 } else {
@@ -228,24 +305,44 @@ fun HomeScreen(onOpenSettings: () -> Unit, onOpenNearby: () -> Unit) {
                 HomeState.READY -> R.string.home_ready_body
                 HomeState.NEEDS_TAP -> R.string.home_needs_tap_body
                 HomeState.CONNECTED -> R.string.home_connected_body
-                HomeState.SEARCHING -> R.string.home_searching_body
+                HomeState.SEARCHING -> if (isQdWifi) R.string.home_qd_wifi_searching_body else R.string.home_searching_body
                 HomeState.CONNECTING -> R.string.home_connecting_body
                 HomeState.NOT_FOUND -> R.string.home_not_found_body
                 HomeState.WIFI_OFF -> R.string.home_wifi_off_body
             }
-            Text(title, style = MaterialTheme.typography.headlineMedium, color = Dash.Text, textAlign = TextAlign.Center)
-            Spacer(Modifier.height(6.dp))
-            Text(stringResource(body), style = MaterialTheme.typography.bodyLarge, color = Dash.Muted, textAlign = TextAlign.Center)
+            AnimatedContent(
+                targetState = title to body,
+                transitionSpec = { fadeIn() togetherWith fadeOut() },
+                label = "homeText",
+            ) { (t, b) ->
+                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    if (state == HomeState.CONNECTED) {
+                        CarNameHeader(name = t, onRename = { showRenameCarDialog(context, connection) })
+                    } else {
+                        Text(t, style = MaterialTheme.typography.headlineMedium, color = Dash.Text, textAlign = TextAlign.Center)
+                    }
+                    Spacer(Modifier.height(6.dp))
+                    Text(stringResource(b), style = MaterialTheme.typography.bodyLarge, color = Dash.Muted, textAlign = TextAlign.Center)
+                }
+            }
+            AnimatedVisibility(visible = showStats && liveStats.isNotBlank()) {
+                val linkTag = if (connection.link == CarLink.CABLE) {
+                    stringResource(R.string.link_cable_short)
+                } else {
+                    connection.wirelessProtocol ?: stringResource(R.string.link_wireless_short)
+                }
+                LiveStatsPill(linkTag = linkTag, stats = liveStats, modifier = Modifier.padding(top = 10.dp))
+            }
             if (state == HomeState.NEEDS_TAP) {
-                Spacer(Modifier.height(20.dp))
+                Spacer(Modifier.height(16.dp))
                 MenuHint(stringResource(R.string.menu_start_server))
             }
             if (state == HomeState.NOT_FOUND) {
-                connection.suggestion?.let { found -> Spacer(Modifier.height(18.dp)); SuggestionTile(found.name) { startWireless(context, found.address, found.name) } }
+                connection.suggestion?.let { found -> Spacer(Modifier.height(14.dp)); SuggestionTile(found.name) { startWireless(context, found.address, found.name) } }
             }
-            Spacer(Modifier.height(24.dp))
+            Spacer(Modifier.height(18.dp))
         }
-        Column(Modifier.fillMaxWidth().padding(horizontal = 20.dp).padding(bottom = 14.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+        Column(Modifier.fillMaxWidth().padding(horizontal = 20.dp), horizontalAlignment = Alignment.CenterHorizontally) {
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(36.dp, Alignment.CenterHorizontally)) {
                 Telltale(painterResource(R.drawable.ic_server), stringResource(R.string.tile_server), if (serverRunning) Lamp.ON else Lamp.ALERT)
                 val cable = carConnected && connection.link == CarLink.CABLE
@@ -266,10 +363,96 @@ fun HomeScreen(onOpenSettings: () -> Unit, onOpenNearby: () -> Unit) {
                 )
                 Telltale(painterResource(R.drawable.ic_car), stringResource(R.string.tile_car), if (carConnected) Lamp.ON else Lamp.OFF)
             }
-            Spacer(Modifier.height(16.dp))
+            Spacer(Modifier.height(14.dp))
             HomeActions(state, connection, onOpenNearby)
-            SendLogsLink()
         }
+        DashBottomBar(
+            onOpenWireless = onOpenNearby,
+            onOpenSettings = onOpenSettings,
+            onShareLogs = {
+                scope.launch {
+                    runCatching { withContext(Dispatchers.IO) { DiagnosticLogger(context, "app").shareAllLogsIntent() } }
+                        .onSuccess { context.startActivity(Intent.createChooser(it, null)) }
+                        .onFailure { Toast.makeText(context, it.toString(), Toast.LENGTH_LONG).show() }
+                }
+            },
+        )
+    }
+}
+
+private fun showRenameCarDialog(context: Context, connection: ConnectionSnapshot) {
+    val carId = connection.carId ?: connection.target?.address ?: "default_car"
+    val currentName = connection.carName.orEmpty()
+    val input = EditText(context).apply {
+        setText(currentName)
+        hint = context.getString(R.string.home_rename_car_hint)
+    }
+    AlertDialog.Builder(context)
+        .setTitle(R.string.home_rename_car_title)
+        .setView(input)
+        .setPositiveButton(R.string.save) { _, _ ->
+            val v = input.text.toString().trim()
+            CarProfiles.setCarAlias(context, carId, v)
+            ConnectionStateHolder.update { it.copy(carName = v.ifEmpty { it.carModel ?: it.carName }) }
+        }
+        .setNegativeButton(R.string.cancel, null)
+        .show()
+}
+
+@Composable
+private fun CarNameHeader(name: String, onRename: () -> Unit) {
+    Row(
+        Modifier
+            .clip(RoundedCornerShape(12.dp))
+            .clickable(onClick = onRename)
+            .padding(horizontal = 10.dp, vertical = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.Center,
+    ) {
+        Text(name, style = MaterialTheme.typography.headlineMedium, color = Dash.Text, textAlign = TextAlign.Center)
+        Spacer(Modifier.width(8.dp))
+        Icon(rememberVectorPainter(Icons.Rounded.Edit), contentDescription = stringResource(R.string.home_tap_to_rename), tint = Dash.Teal, modifier = Modifier.size(18.dp))
+    }
+}
+
+@Composable
+private fun LiveStatsPill(linkTag: String, stats: String, modifier: Modifier = Modifier) {
+    val shape = RoundedCornerShape(12.dp)
+    Row(
+        modifier
+            .clip(shape)
+            .background(Dash.Tile)
+            .border(1.dp, Dash.Teal.copy(alpha = 0.35f), shape)
+            .padding(horizontal = 12.dp, vertical = 6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(linkTag, color = Dash.Teal, fontSize = 11.sp, fontWeight = FontWeight.ExtraBold)
+        Spacer(Modifier.width(8.dp))
+        Text(stats, color = Dash.Muted, fontSize = 11.sp)
+    }
+}
+
+@Composable
+private fun BatteryGuardCard(onClick: () -> Unit, modifier: Modifier = Modifier) {
+    val shape = RoundedCornerShape(14.dp)
+    Row(
+        modifier
+            .fillMaxWidth()
+            .clip(shape)
+            .background(Dash.Tile)
+            .border(1.dp, Dash.Amber.copy(alpha = 0.55f), shape)
+            .clickable(onClick = onClick)
+            .padding(horizontal = 14.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Icon(rememberVectorPainter(Icons.Rounded.Warning), contentDescription = null, tint = Dash.Amber, modifier = Modifier.size(18.dp))
+        Spacer(Modifier.width(10.dp))
+        Column(Modifier.weight(1f)) {
+            Text(stringResource(R.string.home_battery_title), color = Dash.Text, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Bold)
+            Text(stringResource(R.string.home_battery_body), color = Dash.Muted, style = MaterialTheme.typography.bodySmall)
+        }
+        Spacer(Modifier.width(8.dp))
+        Text(stringResource(R.string.home_battery_fix), color = Dash.Amber, style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.ExtraBold)
     }
 }
 
@@ -277,9 +460,26 @@ fun HomeScreen(onOpenSettings: () -> Unit, onOpenNearby: () -> Unit) {
 @Composable
 private fun HomeActions(state: HomeState, connection: ConnectionSnapshot, onOpenNearby: () -> Unit) {
     val context = LocalContext.current
+    val isQdWifi = connection.wirelessProtocol?.startsWith("QDLink") == true
     when (state) {
-        HomeState.READY -> GlowButton(stringResource(R.string.home_connect_wireless), onOpenNearby)
-        HomeState.SEARCHING, HomeState.CONNECTING -> DashLink(stringResource(R.string.home_use_another_car), onOpenNearby)
+        HomeState.READY -> {
+            if (AppSettings.wirelessMode(context) == AppSettings.WirelessMode.QDLINK_WIFI) {
+                GlowButton(stringResource(R.string.home_start_qd_wifi), { startWirelessQd(context) })
+                Spacer(Modifier.height(4.dp))
+                DashLink(stringResource(R.string.home_connect_wireless), onOpenNearby)
+            } else {
+                GlowButton(stringResource(R.string.home_connect_wireless), onOpenNearby)
+            }
+        }
+        HomeState.SEARCHING, HomeState.CONNECTING -> {
+            if (isQdWifi) {
+                GlowButton(stringResource(R.string.home_open_hotspot), { openHotspotSettings(context) })
+                Spacer(Modifier.height(4.dp))
+                DashLink(stringResource(R.string.home_stop_wireless)) { stopLink(context) }
+            } else {
+                DashLink(stringResource(R.string.home_use_another_car), onOpenNearby)
+            }
+        }
         HomeState.CONNECTED -> if (connection.link == CarLink.WIRELESS) DashLink(stringResource(R.string.home_disconnect)) { stopLink(context) }
         HomeState.NEEDS_TAP -> AmberButton(stringResource(R.string.open_aa), { AndroidAutoServer.openSettings(context) })
         HomeState.NOT_FOUND -> {

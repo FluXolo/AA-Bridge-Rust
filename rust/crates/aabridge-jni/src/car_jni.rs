@@ -200,6 +200,20 @@ impl CarSessionCallbacks for JniCarCallbacks {
         })
     }
 
+    fn adaptive_bitrate_enabled(&self) -> bool {
+        attach_and_call(&self.vm, true, |env| {
+            let v = env
+                .call_method(
+                    self.callback.as_obj(),
+                    "isAdaptiveBitrateEnabled",
+                    "()Z",
+                    &[],
+                )?
+                .z()?;
+            Ok(v)
+        })
+    }
+
     fn query_gps_json(&self) -> Vec<u8> {
         self.call_byte_array_getter("queryGpsJson")
     }
@@ -208,14 +222,21 @@ impl CarSessionCallbacks for JniCarCallbacks {
         self.call_byte_array_getter("checkNetworkJson")
     }
 
-    fn on_client_info(&self, car_brand: Option<String>) {
+    fn on_client_info(
+        &self,
+        car_brand: Option<String>,
+        car_model: Option<String>,
+        car_id: Option<String>,
+    ) {
         attach_and_call(&self.vm, (), |env| {
-            let s = make_jstring_arg(env, car_brand.as_deref())?;
+            let b = make_jstring_arg(env, car_brand.as_deref())?;
+            let m = make_jstring_arg(env, car_model.as_deref())?;
+            let i = make_jstring_arg(env, car_id.as_deref())?;
             env.call_method(
                 self.callback.as_obj(),
                 "onClientInfo",
-                "(Ljava/lang/String;)V",
-                &[JValue::Object(&s)],
+                "(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)V",
+                &[JValue::Object(&b), JValue::Object(&m), JValue::Object(&i)],
             )?;
             Ok(())
         });
@@ -233,6 +254,18 @@ impl CarSessionCallbacks for JniCarCallbacks {
                     JValue::Int(fps),
                     JValue::Int(bit_rate),
                 ],
+            )?;
+            Ok(())
+        });
+    }
+
+    fn on_update_bitrate(&self, bit_rate_bps: i32) {
+        attach_and_call(&self.vm, (), |env| {
+            env.call_method(
+                self.callback.as_obj(),
+                "onUpdateBitrate",
+                "(I)V",
+                &[JValue::Int(bit_rate_bps)],
             )?;
             Ok(())
         });
@@ -260,6 +293,18 @@ impl CarSessionCallbacks for JniCarCallbacks {
     fn on_display_redraw(&self) {
         attach_and_call(&self.vm, (), |env| {
             env.call_method(self.callback.as_obj(), "onDisplayRedraw", "()V", &[])?;
+            Ok(())
+        });
+    }
+
+    fn on_car_key(&self, android_keycode: i32) {
+        attach_and_call(&self.vm, (), |env| {
+            env.call_method(
+                self.callback.as_obj(),
+                "onCarKey",
+                "(I)V",
+                &[JValue::Int(android_keycode)],
+            )?;
             Ok(())
         });
     }
@@ -399,6 +444,23 @@ pub extern "system" fn Java_dev_caraalink_nativebridge_NativeBridge_carSessionSt
             return 0;
         };
         session.start_wireless();
+        1
+    })
+}
+
+#[no_mangle]
+pub extern "system" fn Java_dev_caraalink_nativebridge_NativeBridge_carSessionStartWirelessQd<
+    'local,
+>(
+    _env: JNIEnv<'local>,
+    _class: JClass<'local>,
+    handle: jlong,
+) -> jboolean {
+    catch_or(0, || {
+        let Some(session) = get_car_session(handle) else {
+            return 0;
+        };
+        session.start_wireless_qd();
         1
     })
 }
