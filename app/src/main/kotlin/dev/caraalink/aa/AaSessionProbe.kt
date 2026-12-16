@@ -30,6 +30,7 @@ class AaSessionProbe(
         val maxAttempts: Int = 8,
         val retryDelayMs: Long = 2_000,
         val preview: Boolean = false,
+        val relayPin: String? = null,
     )
 
     companion object {
@@ -109,6 +110,11 @@ class AaSessionProbe(
         if (h != 0L) NativeBridge.aaSessionPushNightMode(h, isNight)
     }
 
+    fun requestKeyFrame() {
+        val h = nativeHandle
+        if (h != 0L) NativeBridge.aaSessionRequestKeyFrame(h)
+    }
+
     fun start() {
         if (!running.compareAndSet(false, true)) {
             Log.w(TAG, "start: already running")
@@ -140,6 +146,9 @@ class AaSessionProbe(
             put("maxAttempts", config.maxAttempts)
             put("retryDelayMs", config.retryDelayMs)
             put("preview", config.preview)
+            if (!config.relayPin.isNullOrBlank()) {
+                put("relayPin", config.relayPin)
+            }
         }.toString()
 
         val handle = NativeBridge.aaSessionCreate(

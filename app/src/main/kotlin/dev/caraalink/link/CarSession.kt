@@ -55,6 +55,10 @@ class CarSession(
     private var pollThread: Thread? = null
 
     private var aaDecoder: AaVideoDecoder? = null
+    @Volatile private var directPassthroughActive = false
+    @Volatile private var directAaConfig: AaServiceDiscovery.Config? = null
+    @Volatile private var carEncoderSize: Pair<Int, Int> = 0 to 0
+    private val directPointers = LinkedHashMap<Int, Pair<Int, Int>>()
     private val main = android.os.Handler(android.os.Looper.getMainLooper())
     private val aaWatchdog = android.os.Handler(android.os.Looper.getMainLooper())
     private var watchdogRestartStreak = 0
@@ -83,6 +87,8 @@ class CarSession(
                 override fun isVerboseLogging(): Boolean = AppSettings.verboseLogging(context)
 
                 override fun getVideoBitrateKbps(): Int = AppSettings.videoBitrateKbps(context)
+
+                override fun getVideoFpsPreference(): Int = AppSettings.frameRate(context)
 
                 override fun isAdaptiveBitrateEnabled(): Boolean = AppSettings.adaptiveBitrate(context)
 
@@ -128,6 +134,7 @@ class CarSession(
                 override fun onConfigureEncoder(width: Int, height: Int, fps: Int, bitRate: Int) {
                     val handle = nativeHandle
                     if (handle == 0L || released) return
+                    carEncoderSize = width to height
                     encoder?.release()
                     val enc = CarVideoEncoder(
                         width,
@@ -164,11 +171,34 @@ class CarSession(
                 }
 
                 override fun onRequestKeyFrame() {
-                    encoder?.requestKeyFrame()
+                    if (directPassthroughActive) {
+                        AaSessionProbe.active?.let { probe ->
+                            probe.requestKeyFrame()
+                            val h = nativeHandle
+                            if (h != 0L) {
+                                // Replay cached SPS/PPS+IDR only if AA takes a moment to emit a new IDR.
+                                probe.attachVideoSink { _, nal -> handleDirectPassthroughFrame(nal) }
+                            }
+                        }
+                    } else {
+                        encoder?.requestKeyFrame()
+                    }
                 }
 
                 override fun onDisplayTouch(action: Int, x: Float, y: Float) {
-                    display.touch(action, x, y)
+                    if (directPassthroughActive) {
+                        sendDirectSingleTouch(action, x, y)
+                    } else {
+                        display.touch(action, x, y)
+                    }
+                }
+
+                override fun onDisplayMultiTouch(ids: IntArray, actions: IntArray, xs: FloatArray, ys: FloatArray) {
+                    if (directPassthroughActive) {
+                        sendDirectMultiTouch(ids, actions, xs, ys)
+                    } else {
+                        display.multiTouch(ids, actions, xs, ys)
+                    }
                 }
 
                 override fun onDisplayRedraw() {
@@ -225,6 +255,14 @@ class CarSession(
             )
         }
         features.start()
+        val earlyCarId = "${acc.manufacturer}:${acc.model}"
+        val earlyName = dev.caraalink.settings.CarProfiles.resolveDisplayName(
+            context, earlyCarId, acc.manufacturer, acc.model, "${acc.manufacturer} ${acc.model}",
+        )
+        if (AppSettings.autoApplyCarProfile(context)) {
+            val applied = dev.caraalink.settings.CarProfiles.autoApplyForCar(context, earlyCarId, earlyName)
+            if (applied != null) logger.log("Early-applied car profile '$applied' for '$earlyName'")
+        }
         val handle = createNativeSession()
         if (handle == 0L) {
             conn.close()
@@ -253,6 +291,14 @@ class CarSession(
 
     fun startWireless() {
         features.start()
+        val earlyCarId = "${acc.manufacturer}:${acc.model}"
+        val earlyName = dev.caraalink.settings.CarProfiles.resolveDisplayName(
+            context, earlyCarId, acc.manufacturer, acc.model, "${acc.manufacturer} ${acc.model}",
+        )
+        if (AppSettings.autoApplyCarProfile(context)) {
+            val applied = dev.caraalink.settings.CarProfiles.autoApplyForCar(context, earlyCarId, earlyName)
+            if (applied != null) logger.log("Early-applied car profile '$applied' for '$earlyName'")
+        }
         val handle = createNativeSession()
         if (handle == 0L) return
         nativeHandle = handle
@@ -262,6 +308,14 @@ class CarSession(
 
     fun startWirelessQd() {
         features.start()
+        val earlyCarId = "${acc.manufacturer}:${acc.model}"
+        val earlyName = dev.caraalink.settings.CarProfiles.resolveDisplayName(
+            context, earlyCarId, acc.manufacturer, acc.model, "${acc.manufacturer} ${acc.model}",
+        )
+        if (AppSettings.autoApplyCarProfile(context)) {
+            val applied = dev.caraalink.settings.CarProfiles.autoApplyForCar(context, earlyCarId, earlyName)
+            if (applied != null) logger.log("Early-applied car profile '$applied' for '$earlyName'")
+        }
         val handle = createNativeSession()
         if (handle == 0L) return
         nativeHandle = handle
@@ -272,6 +326,9 @@ class CarSession(
     fun restartAndroidAuto() {
         if (released) return
         logger.log("restartAndroidAuto requested by user")
+        directPassthroughActive = false
+        directAaConfig = null
+        synchronized(directPointers) { directPointers.clear() }
         aaWatchdog.removeCallbacksAndMessages(null)
         AaSessionProbe.active?.stop()
         aaDecoder?.stop()
@@ -280,6 +337,8 @@ class CarSession(
     }
 
     private fun closeAa() {
+        directPassthroughActive = false
+        synchronized(directPointers) { directPointers.clear() }
         aaWatchdog.removeCallbacksAndMessages(null)
         AaSessionProbe.active?.stop()
         display.showStatus(CarScreen.CLOSED)
@@ -337,6 +396,10 @@ class CarSession(
             openingAa = true
         }
         display.showStatus(CarScreen.STARTING)
+        if (AppSettings.deviceRole(context) == AppSettings.DeviceRole.CAR_DONGLE) {
+            openAndroidAutoViaRelay()
+            return
+        }
         logger.log("openAndroidAuto: checking 127.0.0.1:5277 before starting")
         Thread({
             var startedViaShizuku = false
@@ -354,7 +417,7 @@ class CarSession(
                     return@Thread
                 }
             }
-            Thread.sleep(if (startedViaShizuku) 500 else 2000)
+            if (startedViaShizuku) Thread.sleep(250)
             if (!mayAutoOpenAa(released, display.screen)) {
                 logger.log("openAndroidAuto: unplugged or closed while starting -- not opening")
                 openingAa = false
@@ -368,6 +431,46 @@ class CarSession(
             openingAa = false
             main.post { if (!released) showAaSurface() }
         }, "AA-server-check").start()
+    }
+
+    private fun openAndroidAutoViaRelay() {
+        logger.log("openAndroidAuto: Car Dongle mode -- discovering Main Phone relay")
+        Thread({
+            var found: dev.caraalink.relay.DiscoveredRelayHost? = null
+            while (!released && mayAutoOpenAa(released, display.screen)) {
+                found = dev.caraalink.relay.RelayManager.discoverHost(context, 2_500L)
+                if (found != null) break
+                Thread.sleep(600)
+            }
+            val host = found
+            if (host == null || !mayAutoOpenAa(released, display.screen)) {
+                openingAa = false
+                return@Thread
+            }
+            logger.log("openAndroidAuto: connecting to Main Phone relay ${host.name} at ${host.ip}:${host.port}")
+            ConnectionStateHolder.update { it.copy(wirelessProtocol = "Relay (${host.name})") }
+            val probe = AaSessionProbe(
+                context,
+                AaSessionProbe.Config(
+                    host = host.ip,
+                    port = host.port,
+                    maxAttempts = 8,
+                    relayPin = AppSettings.relayPin(context),
+                ),
+            )
+            probe.onEstablished = { AndroidAutoServer.cancelNeedsTap(context) }
+            probe.onGaveUp = {
+                main.post {
+                    if (!released && mayAutoOpenAa(released, display.screen)) {
+                        logger.log("Relay AA probe gave up -- retrying discovery")
+                        onAaNotResponding()
+                    }
+                }
+            }
+            probe.start()
+            openingAa = false
+            main.post { if (!released) showAaSurface() }
+        }, "AA-relay-discover").start()
     }
 
     private fun onAaNotResponding() {
@@ -499,14 +602,30 @@ class CarSession(
                 "carScreen=${CarScreenInfo.width}x${CarScreenInfo.height}",
         )
         val myProbe = AaSessionProbe.active
+        directAaConfig = config
+        val passthrough = AppSettings.videoPassthrough(context)
+        if (passthrough) {
+            logger.log("AA video mode: Direct H.264 Passthrough")
+            myProbe?.attachVideoSink { _, nal -> handleDirectPassthroughFrame(nal) }
+        }
         display.showAa(
             videoWidth = config.resolution.width,
             videoHeight = config.resolution.height,
             widthMargin = config.widthMargin,
             heightMargin = config.heightMargin,
             onSurface = { surface ->
+                if (passthrough) {
+                    if (surface == null && display.mode != CarDisplay.Mode.AA && AaSessionProbe.active === myProbe) {
+                        myProbe?.stop()
+                    }
+                    return@showAa
+                }
                 if (surface != null) {
-                    val dec = AaVideoDecoder(config.resolution.width, config.resolution.height)
+                    val dec = AaVideoDecoder(
+                        config.resolution.width,
+                        config.resolution.height,
+                        onFrameDropped = { myProbe?.requestKeyFrame() },
+                    )
                     dec.start(surface)
                     aaDecoder = dec
                     myProbe?.attachVideoSink { ts, nal -> aaDecoder?.feed(ts, nal) }
@@ -522,6 +641,123 @@ class CarSession(
                 AaSessionProbe.active?.sendTouch(pointers, actionIndex, action)
             },
         )
+    }
+
+    private fun handleDirectPassthroughFrame(nal: ByteArray) {
+        val h = nativeHandle
+        if (h == 0L || released || nal.isEmpty()) return
+        if (!directPassthroughActive) {
+            directPassthroughActive = true
+            main.post {
+                encoder?.release()
+                encoder = null
+            }
+            NativeBridge.carSessionMarkEncoderReady(h, true)
+            logger.log("Direct H.264 Passthrough active (${nal.size}B first frame)")
+        }
+        PerfStats.recordAaFrame(nal.size)
+        val (cfg, frm, hasKey) = splitAnnexBNals(nal)
+        if (cfg != null) {
+            NativeBridge.carSessionOnEncodedFrame(h, cfg, isConfig = true, isKey = false)
+        }
+        if (frm != null) {
+            NativeBridge.carSessionOnEncodedFrame(h, frm, isConfig = false, isKey = hasKey)
+        }
+    }
+
+    private fun splitAnnexBNals(data: ByteArray): Triple<ByteArray?, ByteArray?, Boolean> {
+        val starts = ArrayList<Pair<Int, Int>>()
+        var i = 0
+        while (i + 3 <= data.size) {
+            if (i + 4 <= data.size && data[i] == 0.toByte() && data[i + 1] == 0.toByte() &&
+                data[i + 2] == 0.toByte() && data[i + 3] == 1.toByte()
+            ) {
+                starts.add(i to 4)
+                i += 4
+            } else if (data[i] == 0.toByte() && data[i + 1] == 0.toByte() && data[i + 2] == 1.toByte()) {
+                starts.add(i to 3)
+                i += 3
+            } else {
+                i++
+            }
+        }
+        if (starts.isEmpty()) {
+            return Triple(null, data, false)
+        }
+        val cfg = java.io.ByteArrayOutputStream()
+        val frm = java.io.ByteArrayOutputStream()
+        var hasKey = false
+        for (idx in starts.indices) {
+            val (pos, scLen) = starts[idx]
+            val end = if (idx + 1 < starts.size) starts[idx + 1].first else data.size
+            val hdrIdx = pos + scLen
+            if (hdrIdx >= end) continue
+            val nalType = data[hdrIdx].toInt() and 0x1F
+            if (nalType == 7 || nalType == 8) {
+                cfg.write(data, pos, end - pos)
+            } else {
+                if (nalType == 5) hasKey = true
+                frm.write(data, pos, end - pos)
+            }
+        }
+        val cfgBytes = cfg.toByteArray().takeIf { it.isNotEmpty() }
+        val frmBytes = frm.toByteArray().takeIf { it.isNotEmpty() }
+        return Triple(cfgBytes, frmBytes, hasKey)
+    }
+
+    private fun sendDirectSingleTouch(action: Int, x: Float, y: Float) {
+        val cfg = directAaConfig ?: return
+        val (vw, vh) = carEncoderSize
+        if (vw <= 0 || vh <= 0) return
+        val pt = NativeBridge.mapAaTouch(
+            x, y, vw, vh,
+            cfg.resolution.width, cfg.resolution.height,
+            cfg.widthMargin, cfg.heightMargin,
+        )
+        AaSessionProbe.active?.sendTouch(pt[0], pt[1], action, 0)
+    }
+
+    private fun sendDirectMultiTouch(ids: IntArray, actions: IntArray, xs: FloatArray, ys: FloatArray) {
+        val cfg = directAaConfig ?: return
+        val (vw, vh) = carEncoderSize
+        if (vw <= 0 || vh <= 0 || ids.isEmpty()) return
+        val probe = AaSessionProbe.active ?: return
+        val n = minOf(ids.size, actions.size, xs.size, ys.size)
+        synchronized(directPointers) {
+            for (i in 0 until n) {
+                val id = ids[i]
+                val act = actions[i]
+                val pt = NativeBridge.mapAaTouch(
+                    xs[i], ys[i], vw, vh,
+                    cfg.resolution.width, cfg.resolution.height,
+                    cfg.widthMargin, cfg.heightMargin,
+                )
+                val mapped = pt[0] to pt[1]
+                when (act) {
+                    android.view.MotionEvent.ACTION_DOWN -> {
+                        val wasEmpty = directPointers.isEmpty()
+                        directPointers[id] = mapped
+                        val idx = directPointers.keys.indexOf(id).coerceAtLeast(0)
+                        val list = directPointers.entries.map { Triple(it.value.first, it.value.second, it.key) }
+                        probe.sendTouch(list, idx, if (wasEmpty) 0 else 0)
+                    }
+                    android.view.MotionEvent.ACTION_UP -> {
+                        directPointers.putIfAbsent(id, mapped)
+                        val idx = directPointers.keys.indexOf(id).coerceAtLeast(0)
+                        val list = directPointers.entries.map { Triple(it.value.first, it.value.second, it.key) }
+                        probe.sendTouch(list, idx, 1)
+                        directPointers.remove(id)
+                    }
+                    else -> {
+                        directPointers[id] = mapped
+                        if (i == n - 1) {
+                            val list = directPointers.entries.map { Triple(it.value.first, it.value.second, it.key) }
+                            probe.sendTouch(list, 0, 2)
+                        }
+                    }
+                }
+            }
+        }
     }
 
     companion object {

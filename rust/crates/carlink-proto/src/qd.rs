@@ -9,8 +9,8 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use serde_json::{json, Value};
 
 use crate::mirror::{
-    BytesLogger, CaptureConfig, MirrorHost, MirrorStream, ACTION_DOWN, ACTION_MOVE, ACTION_UP,
-    KEYCODE_MEDIA_NEXT, KEYCODE_MEDIA_PLAY_PAUSE, KEYCODE_MEDIA_PREVIOUS,
+    BytesLogger, CaptureConfig, MirrorHost, MirrorStream, TouchPoint, ACTION_DOWN, ACTION_MOVE,
+    ACTION_UP, KEYCODE_MEDIA_NEXT, KEYCODE_MEDIA_PLAY_PAUSE, KEYCODE_MEDIA_PREVIOUS,
 };
 use crate::socket_transport::CarTransport;
 
@@ -1362,27 +1362,94 @@ impl QdTransport {
             return;
         }
         let action = get_be_i32(p, 0);
-        let finger_action = p[6] as i8 as i32;
-        let x = f32::from_be_bytes(p[7..11].try_into().unwrap());
-        let y = f32::from_be_bytes(p[11..15].try_into().unwrap());
+        let declared_count = (p[4] as usize).clamp(1, 10);
+        let fit_count = ((p.len() - 5) / 10).max(1);
+        let count = declared_count.min(fit_count);
+        let mut points = Vec::with_capacity(count);
+        for idx in 0..count {
+            let off = 5 + idx * 10;
+            let id = p[off] as i32;
+            let finger_action = p[off + 1] as i8 as i32;
+            let x = f32::from_be_bytes(p[off + 2..off + 6].try_into().unwrap());
+            let y = f32::from_be_bytes(p[off + 6..off + 10].try_into().unwrap());
+            let ev = match finger_action {
+                1 => ACTION_DOWN,
+                2 => ACTION_UP,
+                3 => ACTION_MOVE,
+                _ if (0..=2).contains(&action) => action,
+                _ => continue,
+            };
+            points.push(TouchPoint {
+                id,
+                action: ev,
+                x,
+                y,
+            });
+        }
+        if points.is_empty() {
+            return;
+        }
         {
             let mut s = self.state.lock().unwrap_or_else(|e| e.into_inner());
             if s.touches < Self::TOUCHES_LOGGED {
+                let first = &points[0];
                 (self.log)(&format!(
-                    "QD touch action={action} fingers={} id={} fingerAction={finger_action} x={x} y={y}",
-                    p[4], p[5]
+                    "QD touch action={action} fingers={count} id={} ev={} x={} y={}",
+                    first.id, first.action, first.x, first.y
                 ));
             }
             s.touches += 1;
         }
-        let ev = match finger_action {
-            1 => ACTION_DOWN,
-            2 => ACTION_UP,
-            3 => ACTION_MOVE,
-            _ if (0..=2).contains(&action) => action,
-            _ => return,
-        };
-        self.host.on_touch(ev, x as i32, y as i32);
+        if points.len() > 1 {
+            self.host.on_multi_touch(&points);
+        } else {
+            let first = &points[0];
+            self.host
+                .on_touch(first.action, first.x as i32, first.y as i32);
+        }
+    }
+
+    pub fn split_annex_b_config_and_frame(au: &[u8]) -> (Option<Vec<u8>>, Option<Vec<u8>>) {
+        let mut starts: Vec<(usize, usize)> = Vec::new();
+        let mut i = 0usize;
+        while i + 3 <= au.len() {
+            if i + 4 <= au.len() && au[i..i + 4] == [0, 0, 0, 1] {
+                starts.push((i, 4));
+                i += 4;
+            } else if au[i..i + 3] == [0, 0, 1] {
+                starts.push((i, 3));
+                i += 3;
+            } else {
+                i += 1;
+            }
+        }
+        if starts.is_empty() {
+            let nt = QdFrames::nal_type(au);
+            return if nt == 7 || nt == 8 {
+                (Some(au.to_vec()), None)
+            } else {
+                (None, Some(au.to_vec()))
+            };
+        }
+        let mut cfg = Vec::new();
+        let mut frm = Vec::new();
+        for (idx, &(sc_pos, sc_len)) in starts.iter().enumerate() {
+            let end = starts.get(idx + 1).map_or(au.len(), |n| n.0);
+            let hdr_idx = sc_pos + sc_len;
+            if hdr_idx >= end {
+                continue;
+            }
+            let nal_type = (au[hdr_idx] & 0x1F) as i32;
+            if nal_type == 7 || nal_type == 8 {
+                cfg.extend_from_slice(&au[sc_pos..end]);
+            } else {
+                frm.extend_from_slice(&au[sc_pos..end]);
+            }
+        }
+        (
+            (!cfg.is_empty()).then_some(cfg),
+            (!frm.is_empty()).then_some(frm),
+        )
     }
 
     fn write_video_aus(&self, data: &[u8]) {
@@ -1394,15 +1461,19 @@ impl QdTransport {
                 return;
             }
             let n_u = n as usize;
-            let au = &data[off..off + n_u];
+            let raw_au = &data[off..off + n_u];
             off += n_u;
-            let nal = QdFrames::nal_type(au);
-            if nal == 7 {
+            let (cfg_opt, frame_opt) = Self::split_annex_b_config_and_frame(raw_au);
+            if let Some(cfg) = cfg_opt {
                 let mut s = self.state.lock().unwrap_or_else(|e| e.into_inner());
-                s.parameter_sets = Some(au.to_vec());
+                s.parameter_sets = Some(cfg);
                 s.sps_needed = true;
-                continue;
             }
+            let Some(ref frame_au) = frame_opt else {
+                continue;
+            };
+            let au = frame_au.as_slice();
+            let nal = QdFrames::nal_type(au);
             let (is_bin, param_sets, ext, bin_hdr, sent_before, send_sps) = {
                 let mut s = self.state.lock().unwrap_or_else(|e| e.into_inner());
                 let ext = QdFrames::video_ext(
@@ -1862,5 +1933,78 @@ mod tests {
             .find(|s| s.contains("BT_RESULT"))
             .expect("expected BT_RESULT reply");
         assert!(bt_reply.contains(r#""Result":2"#));
+    }
+
+    #[test]
+    fn split_annex_b_handles_bundled_sps_pps_idr() {
+        let bundled = [
+            0, 0, 0, 1, 0x67, 0x42, 0x00, 0x1E, // SPS
+            0, 0, 0, 1, 0x68, 0xCE, 0x3C, 0x80, // PPS
+            0, 0, 0, 1, 0x65, 0x88, 0x84, 0x21, // IDR
+        ];
+        let (cfg, frm) = QdTransport::split_annex_b_config_and_frame(&bundled);
+        let cfg = cfg.expect("expected SPS+PPS");
+        let frm = frm.expect("expected IDR");
+        assert_eq!(QdFrames::nal_type(&cfg), 7);
+        assert_eq!(cfg.len(), 16);
+        assert_eq!(QdFrames::nal_type(&frm), 5);
+        assert_eq!(frm.len(), 8);
+    }
+
+    #[test]
+    fn qd_5a5a_multi_touch_parses_two_fingers() {
+        #[derive(Default)]
+        struct MultiHost {
+            multi: Mutex<Vec<Vec<TouchPoint>>>,
+        }
+        impl MirrorHost for MultiHost {
+            fn on_capture_config(&self, _: CaptureConfig) {}
+            fn on_start_video(&self) -> bool {
+                true
+            }
+            fn on_touch(&self, _: i32, _: i32, _: i32) {}
+            fn on_multi_touch(&self, points: &[TouchPoint]) {
+                self.multi.lock().unwrap().push(points.to_vec());
+            }
+            fn on_key(&self, _: i32) {}
+            fn on_data_stream_open(&self, _: Arc<dyn MirrorStream>) {}
+            fn on_data_stream_closed(&self, _: i32) {}
+            fn on_frame_requested(&self, _: Arc<dyn MirrorStream>) {}
+        }
+
+        let host = Arc::new(MultiHost::default());
+        let qd = QdTransport::new_wifi(
+            None,
+            None,
+            PhoneDisplayInfo::default(),
+            Arc::clone(&host) as Arc<dyn MirrorHost>,
+            Arc::new(|_| {}),
+            Arc::new(|_, _| {}),
+            Box::new(|_| {}),
+        );
+
+        let mut payload = Vec::new();
+        payload.extend_from_slice(&0i32.to_be_bytes()); // action
+        payload.push(2); // 2 fingers
+                         // finger 0
+        payload.push(0); // id
+        payload.push(1); // DOWN
+        payload.extend_from_slice(&120.5f32.to_be_bytes());
+        payload.extend_from_slice(&240.25f32.to_be_bytes());
+        // finger 1
+        payload.push(1); // id
+        payload.push(1); // DOWN
+        payload.extend_from_slice(&400.0f32.to_be_bytes());
+        payload.extend_from_slice(&500.0f32.to_be_bytes());
+
+        qd.handle_5a5a_frame(QdFrames::TYPE_TOUCH, 0, &payload);
+        let captured = host.multi.lock().unwrap();
+        assert_eq!(captured.len(), 1);
+        assert_eq!(captured[0].len(), 2);
+        assert_eq!(captured[0][0].id, 0);
+        assert_eq!(captured[0][0].action, ACTION_DOWN);
+        assert!((captured[0][0].x - 120.5).abs() < 0.01);
+        assert_eq!(captured[0][1].id, 1);
+        assert!((captured[0][1].y - 500.0).abs() < 0.01);
     }
 }

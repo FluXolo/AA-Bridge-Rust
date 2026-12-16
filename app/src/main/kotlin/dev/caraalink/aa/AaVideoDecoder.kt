@@ -21,11 +21,16 @@ import java.util.concurrent.TimeUnit
  * SPS/PPS + IDR NALs (AA's first frame) initializes the decoder without
  * needing CSD buffers, same as any Annex-B keyframe.
  */
-class AaVideoDecoder(private val width: Int, private val height: Int) {
+class AaVideoDecoder(
+    private val width: Int,
+    private val height: Int,
+    private val onFrameDropped: (() -> Unit)? = null,
+) {
 
     private var codec: MediaCodec? = null
     private var thread: HandlerThread? = null
     private var freeInputs = LinkedBlockingQueue<Int>()
+    @Volatile private var waitingForKeyFrame = false
 
     @Synchronized
     fun start(surface: Surface) {
@@ -61,15 +66,24 @@ class AaVideoDecoder(private val width: Int, private val height: Int) {
         codec = c
         thread = t
         freeInputs = inputs
+        waitingForKeyFrame = false
     }
 
     @Synchronized
     fun feed(timestampUs: Long, nal: ByteArray) {
         val c = codec ?: return
         dev.caraalink.diagnostics.PerfStats.recordAaFrame(nal.size)
+        if (waitingForKeyFrame) {
+            if (!containsKeyFrameOrConfig(nal)) {
+                return
+            }
+            waitingForKeyFrame = false
+        }
         try {
-            val index = freeInputs.poll(10, TimeUnit.MILLISECONDS) ?: run {
+            val index = freeInputs.poll(50, TimeUnit.MILLISECONDS) ?: run {
+                waitingForKeyFrame = true
                 dev.caraalink.diagnostics.PerfStats.incAaDecoderMisses()
+                onFrameDropped?.invoke()
                 return
             }
             val buffer = c.getInputBuffer(index) ?: return
@@ -79,6 +93,25 @@ class AaVideoDecoder(private val width: Int, private val height: Int) {
         } catch (e: Exception) {
             Log.w(TAG, "feed failed", e)
         }
+    }
+
+    private fun containsKeyFrameOrConfig(data: ByteArray): Boolean {
+        var i = 0
+        while (i + 3 < data.size) {
+            val hdrIdx = when {
+                i + 4 < data.size && data[i] == 0.toByte() && data[i + 1] == 0.toByte() &&
+                    data[i + 2] == 0.toByte() && data[i + 3] == 1.toByte() -> i + 4
+                data[i] == 0.toByte() && data[i + 1] == 0.toByte() && data[i + 2] == 1.toByte() -> i + 3
+                else -> {
+                    i++
+                    continue
+                }
+            }
+            val nalType = data[hdrIdx].toInt() and 0x1F
+            if (nalType == 5 || nalType == 7 || nalType == 8) return true
+            i = hdrIdx + 1
+        }
+        return false
     }
 
     @Synchronized

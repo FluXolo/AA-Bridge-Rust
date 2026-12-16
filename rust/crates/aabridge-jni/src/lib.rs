@@ -5,6 +5,7 @@ pub mod car_jni;
 pub mod diag_jni;
 pub mod jni_util;
 pub mod policy_jni;
+pub mod relay_jni;
 
 #[cfg(test)]
 mod tests {
@@ -19,7 +20,8 @@ mod tests {
     use carlink_proto::car_session::{CarSession, CarSessionCallbacks, DeviceInfo};
 
     use crate::aa_jni::{
-        get_aa_session, insert_aa_session, is_loopback_host, remove_aa_session, AaSessionConfigDto,
+        get_aa_session, insert_aa_session, is_allowed_aa_host, is_loopback_host, remove_aa_session,
+        AaSessionConfigDto,
     };
     use crate::car_jni::{get_car_session, insert_car_session, remove_car_session, DeviceInfoDto};
     use crate::diag_jni::{clear_all_for_dir, get_or_create_logger, perf_stats};
@@ -180,6 +182,13 @@ mod tests {
         assert!(is_loopback_host("localhost"));
         assert!(!is_loopback_host("192.168.1.50"));
         assert!(!is_loopback_host("example.com"));
+
+        assert!(is_allowed_aa_host("127.0.0.1", false));
+        assert!(!is_allowed_aa_host("192.168.43.1", false));
+        assert!(is_allowed_aa_host("192.168.43.1", true));
+        assert!(is_allowed_aa_host("10.0.0.5", true));
+        assert!(!is_allowed_aa_host("8.8.8.8", true));
+        assert!(!is_allowed_aa_host("example.com", true));
     }
 
     #[test]

@@ -696,6 +696,14 @@ pub extern "system" fn Java_dev_caraalink_nativebridge_NativeBridge_carScreenHei
 }
 
 #[no_mangle]
+pub extern "system" fn Java_dev_caraalink_nativebridge_NativeBridge_carScreenFps<'local>(
+    _env: JNIEnv<'local>,
+    _class: JClass<'local>,
+) -> jint {
+    catch_or(0, CarScreenInfo::fps)
+}
+
+#[no_mangle]
 pub extern "system" fn Java_dev_caraalink_nativebridge_NativeBridge_carScreenIsPortrait<'local>(
     _env: JNIEnv<'local>,
     _class: JClass<'local>,

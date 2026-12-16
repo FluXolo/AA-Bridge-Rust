@@ -12,8 +12,8 @@ use serde_json::Value;
 use crate::adb::AdbTransport;
 use crate::mirror::{
     CaptureConfig, MirrorControlChannel, MirrorDataChannel, MirrorHost, MirrorStream,
-    StreamHandler, StreamRouter, KEYCODE_BACK, KEYCODE_MEDIA_NEXT, KEYCODE_MEDIA_PLAY_PAUSE,
-    KEYCODE_MEDIA_PREVIOUS, KEYCODE_VOICE_ASSIST,
+    StreamHandler, StreamRouter, TouchPoint, KEYCODE_BACK, KEYCODE_MEDIA_NEXT,
+    KEYCODE_MEDIA_PLAY_PAUSE, KEYCODE_MEDIA_PREVIOUS, KEYCODE_VOICE_ASSIST,
 };
 use crate::pxc::{ClientInfoDevice, PxcChannel};
 use crate::qd::{PhoneDisplayInfo, QdTransport};
@@ -46,6 +46,7 @@ pub struct CarScreenInfo;
 static SCREEN_IS_PORTRAIT: Mutex<Option<bool>> = Mutex::new(None);
 static SCREEN_WIDTH: AtomicI32 = AtomicI32::new(0);
 static SCREEN_HEIGHT: AtomicI32 = AtomicI32::new(0);
+static SCREEN_FPS: AtomicI32 = AtomicI32::new(0);
 
 impl CarScreenInfo {
     pub fn update(width: i32, height: i32) {
@@ -55,6 +56,16 @@ impl CarScreenInfo {
         SCREEN_WIDTH.store(width, Ordering::SeqCst);
         SCREEN_HEIGHT.store(height, Ordering::SeqCst);
         *SCREEN_IS_PORTRAIT.lock().unwrap_or_else(|e| e.into_inner()) = Some(height > width);
+    }
+
+    pub fn update_fps(fps: i32) {
+        if fps > 0 {
+            SCREEN_FPS.store(fps, Ordering::SeqCst);
+        }
+    }
+
+    pub fn fps() -> i32 {
+        SCREEN_FPS.load(Ordering::SeqCst)
     }
 
     pub fn is_portrait() -> Option<bool> {
@@ -126,6 +137,9 @@ pub trait CarSessionCallbacks: Send + Sync + 'static {
     fn verbose_logging(&self) -> bool;
     fn hex_preview(&self, data: &[u8]) -> String;
     fn video_bitrate_kbps(&self) -> i32;
+    fn video_fps_preference(&self) -> i32 {
+        0
+    }
     fn adaptive_bitrate_enabled(&self) -> bool {
         true
     }
@@ -141,6 +155,12 @@ pub trait CarSessionCallbacks: Send + Sync + 'static {
     fn on_update_bitrate(&self, _bit_rate_bps: i32) {}
     fn on_request_key_frame(&self);
     fn on_display_touch(&self, action: i32, x: f32, y: f32);
+    fn on_display_multi_touch(&self, ids: &[i32], actions: &[i32], xs: &[f32], ys: &[f32]) {
+        if let (Some(&act), Some(&x), Some(&y)) = (actions.first(), xs.first(), ys.first()) {
+            let _ = ids;
+            self.on_display_touch(act, x, y);
+        }
+    }
     fn on_display_redraw(&self);
     fn on_car_key(&self, _android_keycode: i32) {}
     fn on_close_aa(&self);
@@ -157,6 +177,8 @@ pub struct AdaptiveBitrate {
     min_bps: i32,
     last_adjust_at: Instant,
     clean_since: Instant,
+    congestion_hits: u32,
+    last_hit_at: Instant,
 }
 
 impl AdaptiveBitrate {
@@ -168,6 +190,8 @@ impl AdaptiveBitrate {
             min_bps: 2_500_000.min(clamped),
             last_adjust_at: now - Duration::from_secs(10),
             clean_since: now,
+            congestion_hits: 0,
+            last_hit_at: now - Duration::from_secs(10),
         }
     }
 
@@ -176,10 +200,28 @@ impl AdaptiveBitrate {
     }
 
     pub fn on_congestion(&mut self, now: Instant) -> Option<i32> {
+        self.on_congestion_with_threshold(now, 1)
+    }
+
+    pub fn on_congestion_with_threshold(
+        &mut self,
+        now: Instant,
+        required_hits: u32,
+    ) -> Option<i32> {
         self.clean_since = now;
+        if now.duration_since(self.last_hit_at) > Duration::from_secs(3) {
+            self.congestion_hits = 1;
+        } else {
+            self.congestion_hits = self.congestion_hits.saturating_add(1);
+        }
+        self.last_hit_at = now;
+        if self.congestion_hits < required_hits.max(1) {
+            return None;
+        }
         if now.duration_since(self.last_adjust_at) < Duration::from_secs(2) {
             return None;
         }
+        self.congestion_hits = 0;
         let next = ((self.current_bps as i64 * 3) / 4) as i32;
         let clamped = next.max(self.min_bps);
         self.last_adjust_at = now;
@@ -270,6 +312,7 @@ pub struct CarSession {
     callbacks: Arc<dyn CarSessionCallbacks>,
     device: DeviceInfo,
     released: AtomicBool,
+    is_cable: AtomicBool,
     frame_state: Mutex<FrameState>,
     transport: Mutex<Option<Arc<dyn CarTransport>>>,
     pxc: Mutex<Option<Arc<PxcChannel>>>,
@@ -288,6 +331,7 @@ impl CarSession {
             callbacks,
             device,
             released: AtomicBool::new(false),
+            is_cable: AtomicBool::new(false),
             frame_state: Mutex::new(FrameState {
                 config: None,
                 last_bit_rate: -1,
@@ -318,6 +362,7 @@ impl CarSession {
         reader: Box<dyn Read + Send>,
         writer: Box<dyn Write + Send>,
     ) {
+        self.is_cable.store(true, Ordering::SeqCst);
         let me = Arc::clone(self);
         if is_qd {
             let display = PhoneDisplayInfo {
@@ -358,6 +403,7 @@ impl CarSession {
     }
 
     pub fn start_wireless(self: &Arc<Self>) -> Arc<SocketTransport> {
+        self.is_cable.store(false, Ordering::SeqCst);
         let me = Arc::clone(self);
         let cb_log = Arc::clone(&self.callbacks);
         let cb_bytes = Arc::clone(&self.callbacks);
@@ -378,6 +424,7 @@ impl CarSession {
     }
 
     pub fn start_wireless_qd(self: &Arc<Self>) -> Arc<QdWifiTransport> {
+        self.is_cable.store(false, Ordering::SeqCst);
         let display = PhoneDisplayInfo {
             width_px: self.device.display_width_px,
             height_px: self.device.display_height_px,
@@ -540,6 +587,11 @@ impl CarSession {
         let mut dropped_count = 0u64;
         let mut new_bitrate: Option<i32> = None;
         let adaptive_on = self.callbacks.adaptive_bitrate_enabled();
+        let cable_hits = if self.is_cable.load(Ordering::SeqCst) {
+            2
+        } else {
+            1
+        };
         let now = Instant::now();
         {
             let mut fs = self.frame_state.lock().unwrap_or_else(|e| e.into_inner());
@@ -585,7 +637,7 @@ impl CarSession {
                         fs.pull_queue.push_back(data.to_vec());
                     }
                     if adaptive_on {
-                        new_bitrate = fs.adaptive.on_congestion(now);
+                        new_bitrate = fs.adaptive.on_congestion_with_threshold(now, cable_hits);
                     }
                 } else {
                     fs.pull_queue.push_back(data.to_vec());
@@ -599,7 +651,7 @@ impl CarSession {
                     Self::send_frame_locked(&mut fs, &*stream, data, &*self.callbacks);
                 }
                 if adaptive_on {
-                    new_bitrate = fs.adaptive.on_congestion(now);
+                    new_bitrate = fs.adaptive.on_congestion_with_threshold(now, cable_hits);
                 }
             } else {
                 Self::send_frame_locked(&mut fs, &*stream, data, &*self.callbacks);
@@ -681,7 +733,11 @@ impl CarSession {
 impl MirrorHost for CarSession {
     fn on_capture_config(&self, config: CaptureConfig) {
         CarScreenInfo::update(config.width, config.height);
-        let fps = if config.want_fps > 0 {
+        CarScreenInfo::update_fps(config.want_fps);
+        let pref_fps = self.callbacks.video_fps_preference();
+        let fps = if pref_fps > 0 {
+            pref_fps
+        } else if config.want_fps > 0 {
             config.want_fps
         } else {
             30
@@ -741,6 +797,33 @@ impl MirrorHost for CarSession {
             )
         };
         self.callbacks.on_display_touch(action, fx, fy);
+    }
+
+    fn on_multi_touch(&self, points: &[TouchPoint]) {
+        let (ids, actions, xs, ys) = {
+            let fs = self.frame_state.lock().unwrap_or_else(|e| e.into_inner());
+            let Some(ref c) = fs.config else {
+                return;
+            };
+            if !fs.encoder_active || c.width <= 0 || c.height <= 0 {
+                return;
+            }
+            let sx = fs.encoder_w as f32 / c.width as f32;
+            let sy = fs.encoder_h as f32 / c.height as f32;
+            let mut ids = Vec::with_capacity(points.len());
+            let mut actions = Vec::with_capacity(points.len());
+            let mut xs = Vec::with_capacity(points.len());
+            let mut ys = Vec::with_capacity(points.len());
+            for p in points {
+                ids.push(p.id);
+                actions.push(p.action);
+                xs.push(p.x * sx);
+                ys.push(p.y * sy);
+            }
+            (ids, actions, xs, ys)
+        };
+        self.callbacks
+            .on_display_multi_touch(&ids, &actions, &xs, &ys);
     }
 
     fn on_key(&self, key: i32) {
@@ -1045,5 +1128,79 @@ mod tests {
 
         session.on_key(MirrorControlChannel::<CarSession>::KEY_HOME);
         assert!(cb.closed.load(Ordering::SeqCst));
+    }
+
+    #[test]
+    fn adaptive_bitrate_cable_requires_two_hits() {
+        let t0 = Instant::now();
+        let mut ab = AdaptiveBitrate::new(8_000_000, t0);
+        // First cable hiccup must not immediately drop bitrate.
+        assert!(ab.on_congestion_with_threshold(t0, 2).is_none());
+        // Second hiccup within 3 s triggers step-down.
+        let dropped = ab
+            .on_congestion_with_threshold(t0 + Duration::from_secs(1), 2)
+            .unwrap();
+        assert_eq!(6_000_000, dropped);
+    }
+
+    #[test]
+    fn fps_preference_sync_uses_car_fps_when_auto() {
+        struct FpsCb {
+            pref: i32,
+            got_fps: Mutex<Vec<i32>>,
+        }
+        impl CarSessionCallbacks for FpsCb {
+            fn log(&self, _line: &str) {}
+            fn log_bytes(&self, _dir: &str, _bytes: &[u8]) {}
+            fn verbose_logging(&self) -> bool {
+                false
+            }
+            fn hex_preview(&self, _data: &[u8]) -> String {
+                String::new()
+            }
+            fn video_bitrate_kbps(&self) -> i32 {
+                8000
+            }
+            fn video_fps_preference(&self) -> i32 {
+                self.pref
+            }
+            fn query_gps_json(&self) -> Vec<u8> {
+                Vec::new()
+            }
+            fn check_network_json(&self) -> Vec<u8> {
+                Vec::new()
+            }
+            fn on_client_info(&self, _: Option<String>, _: Option<String>, _: Option<String>) {}
+            fn on_configure_encoder(&self, _: i32, _: i32, fps: i32, _: i32) {
+                self.got_fps.lock().unwrap().push(fps);
+            }
+            fn on_request_key_frame(&self) {}
+            fn on_display_touch(&self, _: i32, _: f32, _: f32) {}
+            fn on_display_redraw(&self) {}
+            fn on_close_aa(&self) {}
+            fn on_streaming(&self) {}
+            fn on_transport_closed(&self, _reason: &str) {}
+            fn on_mirror_frame_stats(&self, _size: usize) {}
+            fn on_mirror_frame_dropped(&self, _count: u64) {}
+        }
+
+        let cb = Arc::new(FpsCb {
+            pref: 0,
+            got_fps: Mutex::new(Vec::new()),
+        });
+        let session = CarSession::new(DeviceInfo::default(), cb.clone());
+        session.on_capture_config(CaptureConfig {
+            width: 1920,
+            height: 720,
+            want_fps: 30,
+            want_encoder: 2,
+            bit_rate: 8_000_000,
+            orientation: 0,
+            display_id: 0,
+            support_extend_protocol: 0,
+            align: 2,
+        });
+        assert_eq!(vec![30], *cb.got_fps.lock().unwrap());
+        assert_eq!(30, CarScreenInfo::fps());
     }
 }

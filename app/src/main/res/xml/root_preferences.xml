@@ -24,12 +24,17 @@
             android:key="video_resolution_custom_height"
             android:title="Custom height (px)"
             android:inputType="number" />
+        <SwitchPreferenceCompat
+            android:key="video_passthrough"
+            android:title="Direct H.264 Passthrough"
+            android:summary="Sends Android Auto H.264 frames directly to the car without re-encoding for lowest latency. Turn off if your car screen crops or stretches incorrectly."
+            android:defaultValue="false" />
         <ListPreference
             android:key="video_frame_rate"
             android:title="Target frame rate"
             android:entries="@array/frame_rate_entries"
             android:entryValues="@array/frame_rate_values"
-            android:defaultValue="60" />
+            android:defaultValue="0" />
         <EditTextPreference
             android:key="video_bitrate_kbps"
             android:title="Video bitrate (kbps)"
@@ -93,11 +98,17 @@
             android:summary="Automatically load matching video settings when a recognized car connects"
             android:defaultValue="true" />
         <ListPreference
+            android:key="shizuku_stop_delay_sec"
+            android:title="Shizuku auto-stop delay"
+            android:entries="@array/shizuku_stop_delay_entries"
+            android:entryValues="@array/shizuku_stop_delay_values"
+            android:defaultValue="5" />
+        <ListPreference
             android:key="wireless_mode"
             android:title="Wireless car protocol"
             android:entries="@array/wireless_mode_entries"
             android:entryValues="@array/wireless_mode_values"
-            android:defaultValue="qdlink_wifi" />
+            android:defaultValue="carbitlink_p2p" />
         <SwitchPreferenceCompat
             android:key="video_downscale_720p"
             android:title="Downscale resolution"

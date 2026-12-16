@@ -22,6 +22,7 @@ interface CarSessionCallback {
     fun onLogBytes(dir: String, bytes: ByteArray)
     fun isVerboseLogging(): Boolean
     fun getVideoBitrateKbps(): Int
+    fun getVideoFpsPreference(): Int
     fun isAdaptiveBitrateEnabled(): Boolean
     fun queryGpsJson(): ByteArray
     fun checkNetworkJson(): ByteArray
@@ -30,6 +31,7 @@ interface CarSessionCallback {
     fun onUpdateBitrate(bitRateBps: Int)
     fun onRequestKeyFrame()
     fun onDisplayTouch(action: Int, x: Float, y: Float)
+    fun onDisplayMultiTouch(ids: IntArray, actions: IntArray, xs: FloatArray, ys: FloatArray)
     fun onDisplayRedraw()
     fun onCarKey(androidKeyCode: Int)
     fun onCloseAa()
@@ -37,6 +39,15 @@ interface CarSessionCallback {
     fun onTransportClosed(reason: String)
     fun onMirrorFrameStats(size: Int)
     fun onMirrorFrameDropped(count: Long)
+}
+
+interface RelayHostCallback {
+    fun onLog(line: String)
+    fun isAaServerRunning(): Boolean
+    fun onNeedsAaServer()
+    fun onClientConnected(peer: String)
+    fun onClientDisconnected(peer: String)
+    fun onBadPin(peer: String)
 }
 
 object NativeBridge {
@@ -119,6 +130,7 @@ object NativeBridge {
     @JvmStatic external fun carScreenUpdate(width: Int, height: Int)
     @JvmStatic external fun carScreenWidth(): Int
     @JvmStatic external fun carScreenHeight(): Int
+    @JvmStatic external fun carScreenFps(): Int
     @JvmStatic external fun carScreenIsPortrait(): Int
     @JvmStatic external fun carProfilesSnapshotFromJson(mapJson: String): String?
     @JvmStatic external fun carProfilesParseSnapshot(json: String): String?
@@ -145,6 +157,7 @@ object NativeBridge {
     )
     @JvmStatic external fun aaSessionSendKey(handle: Long, keycode: Int)
     @JvmStatic external fun aaSessionPushNightMode(handle: Long, isNight: Boolean)
+    @JvmStatic external fun aaSessionRequestKeyFrame(handle: Long)
     @JvmStatic external fun aaSessionSendMicPcm(handle: Long, pcm: ByteArray)
     @JvmStatic external fun aaSessionReplayCachedVideo(handle: Long): Boolean
     @JvmStatic external fun aaSessionIsConnectionActive(handle: Long): Boolean
@@ -168,4 +181,11 @@ object NativeBridge {
     )
     @JvmStatic external fun carSessionIsReleased(handle: Long): Boolean
     @JvmStatic external fun carSessionStatsSnapshot(handle: Long): LongArray
+
+    // ---- Spare-Phone Relay ----
+    @JvmStatic external fun relayHostStart(pin: String, deviceName: String, callback: RelayHostCallback): Long
+    @JvmStatic external fun relayHostStop(handle: Long)
+    @JvmStatic external fun relayHostDestroy(handle: Long)
+    @JvmStatic external fun relayHostIsClientConnected(handle: Long): Boolean
+    @JvmStatic external fun relayDiscoverHostJson(gatewayHint: String?, savedIp: String?, timeoutMs: Long): String?
 }

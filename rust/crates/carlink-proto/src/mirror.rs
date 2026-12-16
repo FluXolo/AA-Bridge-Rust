@@ -8,6 +8,14 @@ pub const ACTION_DOWN: i32 = 0;
 pub const ACTION_UP: i32 = 1;
 pub const ACTION_MOVE: i32 = 2;
 
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct TouchPoint {
+    pub id: i32,
+    pub action: i32,
+    pub x: f32,
+    pub y: f32,
+}
+
 /// Android keycodes forwarded from car hardware / QDLink buttons into Android Auto.
 pub const KEYCODE_BACK: i32 = 4;
 pub const KEYCODE_MEDIA_PLAY_PAUSE: i32 = 85;
@@ -94,6 +102,11 @@ pub trait MirrorHost: Send + Sync {
     fn on_capture_config(&self, config: CaptureConfig);
     fn on_start_video(&self) -> bool;
     fn on_touch(&self, action: i32, x: i32, y: i32);
+    fn on_multi_touch(&self, points: &[TouchPoint]) {
+        if let Some(p) = points.first() {
+            self.on_touch(p.action, p.x as i32, p.y as i32);
+        }
+    }
     fn on_key(&self, key: i32);
     fn on_car_info(&self, _brand: Option<String>, _model: Option<String>, _car_id: Option<String>) {
     }

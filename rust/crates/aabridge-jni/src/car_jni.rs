@@ -15,8 +15,8 @@ use log::error;
 use serde::{Deserialize, Serialize};
 
 use crate::jni_util::{
-    attach_and_call, catch_or, jbytes_to_vec, jstr_to_string_or_empty, longs_to_jlongarray,
-    make_jstring_arg, to_jboolean,
+    attach_and_call, catch_or, floats_to_jfloatarray, ints_to_jintarray, jbytes_to_vec,
+    jstr_to_string_or_empty, longs_to_jlongarray, make_jstring_arg, to_jboolean,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -200,6 +200,15 @@ impl CarSessionCallbacks for JniCarCallbacks {
         })
     }
 
+    fn video_fps_preference(&self) -> i32 {
+        attach_and_call(&self.vm, 0, |env| {
+            let v = env
+                .call_method(self.callback.as_obj(), "getVideoFpsPreference", "()I", &[])?
+                .i()?;
+            Ok(v)
+        })
+    }
+
     fn adaptive_bitrate_enabled(&self) -> bool {
         attach_and_call(&self.vm, true, |env| {
             let v = env
@@ -285,6 +294,38 @@ impl CarSessionCallbacks for JniCarCallbacks {
                 "onDisplayTouch",
                 "(IFF)V",
                 &[JValue::Int(action), JValue::Float(x), JValue::Float(y)],
+            )?;
+            Ok(())
+        });
+    }
+
+    fn on_display_multi_touch(&self, ids: &[i32], actions: &[i32], xs: &[f32], ys: &[f32]) {
+        attach_and_call(&self.vm, (), |env| {
+            let j_ids = JObject::from(unsafe {
+                jni::objects::JIntArray::from_raw(ints_to_jintarray(env, ids))
+            });
+            let j_acts = JObject::from(unsafe {
+                jni::objects::JIntArray::from_raw(ints_to_jintarray(env, actions))
+            });
+            let j_xs = JObject::from(unsafe {
+                jni::objects::JFloatArray::from_raw(floats_to_jfloatarray(env, xs))
+            });
+            let j_ys = JObject::from(unsafe {
+                jni::objects::JFloatArray::from_raw(floats_to_jfloatarray(env, ys))
+            });
+            if j_ids.is_null() || j_acts.is_null() || j_xs.is_null() || j_ys.is_null() {
+                return Ok(());
+            }
+            env.call_method(
+                self.callback.as_obj(),
+                "onDisplayMultiTouch",
+                "([I[I[F[F)V",
+                &[
+                    JValue::Object(&j_ids),
+                    JValue::Object(&j_acts),
+                    JValue::Object(&j_xs),
+                    JValue::Object(&j_ys),
+                ],
             )?;
             Ok(())
         });

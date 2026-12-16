@@ -5,7 +5,9 @@ use std::ptr;
 
 use jni::errors::Result as JniResult;
 use jni::objects::{JByteArray, JIntArray, JObject, JString};
-use jni::sys::{jboolean, jbyteArray, jint, jintArray, jlongArray, jstring, JNI_FALSE, JNI_TRUE};
+use jni::sys::{
+    jboolean, jbyteArray, jfloatArray, jint, jintArray, jlongArray, jstring, JNI_FALSE, JNI_TRUE,
+};
 use jni::{AttachGuard, JNIEnv, JavaVM};
 use log::error;
 
@@ -123,6 +125,24 @@ pub fn ints_to_jintarray(env: &mut JNIEnv<'_>, ints: &[i32]) -> jintArray {
         }
         Err(e) => {
             error!("new_int_array failed: {e}");
+            clear_pending_exception(env);
+            ptr::null_mut()
+        }
+    }
+}
+
+pub fn floats_to_jfloatarray(env: &mut JNIEnv<'_>, floats: &[f32]) -> jfloatArray {
+    match env.new_float_array(floats.len() as i32) {
+        Ok(arr) => {
+            if let Err(e) = env.set_float_array_region(&arr, 0, floats) {
+                error!("set_float_array_region failed: {e}");
+                clear_pending_exception(env);
+                return ptr::null_mut();
+            }
+            arr.into_raw()
+        }
+        Err(e) => {
+            error!("new_float_array failed: {e}");
             clear_pending_exception(env);
             ptr::null_mut()
         }

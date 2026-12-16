@@ -45,6 +45,7 @@ pub struct AaSessionConfig {
     pub max_attempts: usize,
     pub retry_delay_ms: u64,
     pub preview: bool,
+    pub relay_pin: Option<String>,
 }
 
 impl Default for AaSessionConfig {
@@ -60,6 +61,7 @@ impl Default for AaSessionConfig {
             max_attempts: 8,
             retry_delay_ms: 2_000,
             preview: false,
+            relay_pin: None,
         }
     }
 }
@@ -84,6 +86,11 @@ pub trait AaSessionCallbacks: Send + Sync + 'static {
     fn on_mic_stop(&self);
 }
 
+enum AttemptError {
+    Retryable(String),
+    Fatal(String),
+}
+
 enum TouchCmd {
     Touch {
         pointers: Vec<TouchPointer>,
@@ -95,6 +102,7 @@ enum TouchCmd {
         down: bool,
     },
     NightMode(bool),
+    RequestKeyFrame,
     Keepalive,
     Ping,
     Stop,
@@ -262,6 +270,22 @@ impl AaSession {
                                     .lock()
                                     .unwrap_or_else(|e| e.into_inner()) = Some(night);
                                 me_touch.send_night_sensor(&ch, night);
+                            }
+                        }
+                        TouchCmd::RequestKeyFrame => {
+                            if let Some(ch) = me_touch
+                                .active_channel
+                                .lock()
+                                .unwrap_or_else(|e| e.into_inner())
+                                .clone()
+                            {
+                                let focus = ProtobufWriter::new().int(1, 1).bool(2, true).build();
+                                let _ = ch.send_channel_specific(
+                                    AaServiceDiscovery::CHANNEL_MEDIA_SINK_VIDEO as u8,
+                                    AaFraming::MSG_MEDIA_VIDEO_FOCUS_NOTIFICATION,
+                                    &focus,
+                                    &|line| me_touch.callbacks.log(line),
+                                );
                             }
                         }
                         TouchCmd::Keepalive => {
@@ -513,6 +537,25 @@ impl AaSession {
         }
     }
 
+    pub fn request_key_frame(&self) {
+        if self
+            .active_channel
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .is_none()
+        {
+            return;
+        }
+        if let Some(tx) = self
+            .touch_tx
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .as_ref()
+        {
+            let _ = tx.send(TouchCmd::RequestKeyFrame);
+        }
+    }
+
     fn handle_send_key(&self, keycode: i32, down: bool) {
         let Some(ch) = self
             .active_channel
@@ -598,7 +641,9 @@ impl AaSession {
                     self.config.max_attempts
                 ));
             }
-            let _ = self.attempt_once();
+            if !self.attempt_once() {
+                break;
+            }
             if !self.running.load(Ordering::SeqCst) {
                 break;
             }
@@ -653,27 +698,56 @@ impl AaSession {
             let _ = sock.shutdown(Shutdown::Both);
         }
         match result {
-            Ok(v) => v,
-            Err(e) => {
-                self.callbacks.log(&format!("failed: {e}"));
+            Ok(_) => true,
+            Err(AttemptError::Fatal(e)) => {
+                self.callbacks.log(&format!("fatal: {e}"));
                 false
+            }
+            Err(AttemptError::Retryable(e)) => {
+                self.callbacks.log(&format!("failed: {e}"));
+                true
             }
         }
     }
 
-    fn attempt_inner(self: &Arc<Self>) -> Result<bool, String> {
-        let addr = resolve_socket_addr(&self.config.host, self.config.port)
-            .map_err(|e| format!("resolve {}:{}: {e}", self.config.host, self.config.port))?;
+    fn attempt_inner(self: &Arc<Self>) -> Result<bool, AttemptError> {
+        let addr = resolve_socket_addr(&self.config.host, self.config.port).map_err(|e| {
+            AttemptError::Retryable(format!(
+                "resolve {}:{}: {e}",
+                self.config.host, self.config.port
+            ))
+        })?;
         let mut stream = TcpStream::connect_timeout(
             &addr,
             Duration::from_millis(self.config.connect_timeout_ms),
         )
-        .map_err(|e| format!("tcp connect: {e}"))?;
+        .map_err(|e| AttemptError::Retryable(format!("tcp connect: {e}")))?;
         let _ = stream.set_nodelay(true);
         let _ = stream.set_read_timeout(Some(Duration::from_millis(self.config.read_timeout_ms)));
+        if let Some(ref pin) = self.config.relay_pin {
+            if !pin.trim().is_empty() {
+                match crate::relay::client_handshake(&mut stream, pin) {
+                    Ok(()) => self.callbacks.log("relay PIN accepted by main phone"),
+                    Err(crate::relay::RelayError::BadPin) => {
+                        return Err(AttemptError::Fatal(
+                            "AA relay rejected pairing PIN".to_string(),
+                        ));
+                    }
+                    Err(crate::relay::RelayError::NoAaServer) => {
+                        return Err(AttemptError::Retryable(
+                            "AA relay reachable, waiting for Android Auto server on Main Phone"
+                                .to_string(),
+                        ));
+                    }
+                    Err(e) => {
+                        return Err(AttemptError::Retryable(format!("relay handshake: {e}")));
+                    }
+                }
+            }
+        }
         let sock_clone = stream
             .try_clone()
-            .map_err(|e| format!("clone socket: {e}"))?;
+            .map_err(|e| AttemptError::Retryable(format!("clone socket: {e}")))?;
         *self.socket.lock().unwrap_or_else(|e| e.into_inner()) = Some(sock_clone);
 
         self.callbacks.log(&format!(
@@ -695,17 +769,17 @@ impl AaSession {
         stream
             .write_all(&req)
             .and_then(|_| stream.flush())
-            .map_err(|e| format!("version write: {e}"))?;
+            .map_err(|e| AttemptError::Retryable(format!("version write: {e}")))?;
 
-        let response =
-            AaFraming::read_frame(&mut stream).map_err(|e| format!("version read: {e}"))?;
+        let response = AaFraming::read_frame(&mut stream)
+            .map_err(|e| AttemptError::Retryable(format!("version read: {e}")))?;
         let version_id = AaFraming::control_message_id(&response.payload);
         if version_id != Some(AaFraming::MSG_VERSION_RESPONSE) || response.payload.len() < 6 {
             self.callbacks.log(&format!(
                 "unexpected first reply {}",
                 AaFraming::control_message_name(version_id.map(i32::from).unwrap_or(-1))
             ));
-            return Ok(false);
+            return Ok(true);
         }
         let major = AaFraming::u16(&response.payload, 2);
         let minor = AaFraming::u16(&response.payload, 4);
@@ -721,8 +795,10 @@ impl AaSession {
         let server_name = ServerName::try_from(self.config.host.clone())
             .unwrap_or_else(|_| ServerName::try_from("localhost".to_string()).unwrap());
         let mut conn = ClientConnection::new(self.identity.client_config_leaf_only(), server_name)
-            .map_err(|e| format!("tls init: {e}"))?;
-        let pending = self.handshake(&mut conn, &mut stream)?;
+            .map_err(|e| AttemptError::Retryable(format!("tls init: {e}")))?;
+        let pending = self
+            .handshake(&mut conn, &mut stream)
+            .map_err(AttemptError::Retryable)?;
         if !self.running.load(Ordering::SeqCst) {
             return Ok(true);
         }
@@ -731,7 +807,7 @@ impl AaSession {
 
         let reader = stream
             .try_clone()
-            .map_err(|e| format!("clone reader: {e}"))?;
+            .map_err(|e| AttemptError::Retryable(format!("clone reader: {e}")))?;
         let channel = Arc::new(AaTlsChannel::new(conn, reader, stream, pending));
         *self
             .active_channel
@@ -745,7 +821,7 @@ impl AaSession {
             .send_control_plain(AaFraming::MSG_AUTH_COMPLETE, &auth_response, &|line| {
                 self.callbacks.log(line);
             })
-            .map_err(|e| format!("AUTH_COMPLETE write: {e}"))?;
+            .map_err(|e| AttemptError::Retryable(format!("AUTH_COMPLETE write: {e}")))?;
 
         let now = now_millis();
         self.last_video_frame_at_ms.store(now, Ordering::SeqCst);
@@ -818,7 +894,7 @@ impl AaSession {
                     let _ = e;
                     break;
                 }
-                Err(e) => return Err(format!("receive: {e}")),
+                Err(e) => return Err(AttemptError::Retryable(format!("receive: {e}"))),
             };
             self.last_message_at_ms
                 .store(now_millis(), Ordering::SeqCst);
@@ -869,7 +945,7 @@ impl AaSession {
                             &response,
                             &|line| self.callbacks.log(line),
                         )
-                        .map_err(|e| format!("discovery response: {e}"))?;
+                        .map_err(|e| AttemptError::Retryable(format!("discovery response: {e}")))?;
                 }
                 Some(AaFraming::MSG_PING_REQUEST) => {
                     let _ = channel.send_control_encrypted(

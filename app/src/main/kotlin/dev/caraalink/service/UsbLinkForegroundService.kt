@@ -75,6 +75,7 @@ class UsbLinkForegroundService : Service() {
     private var carHost: Pair<String, InetAddress?>? = null
     private var wirelessStreamed = false
     private var wirelessQdMode = false
+    private var pocketRelayMode = false
     private var wirelessTimeout: Runnable? = null
     private var qdRearmRunnable: Runnable? = null
     private var reconnectUntil = 0L
@@ -115,6 +116,15 @@ class UsbLinkForegroundService : Service() {
             phoneLog.log(intent.action.orEmpty().substringAfterLast('.'))
     }
 
+    private val relayListener: (dev.caraalink.relay.RelayUiState) -> Unit = {
+        if (pocketRelayMode) {
+            handler.post {
+                val manager = getSystemService(NotificationManager::class.java)
+                manager.notify(NOTIFICATION_ID, buildNotification(ConnectionStateHolder.snapshot))
+            }
+        }
+    }
+
     override fun onCreate() {
         super.onCreate()
         createNotificationChannel()
@@ -123,6 +133,7 @@ class UsbLinkForegroundService : Service() {
             addAction(Intent.ACTION_USER_PRESENT)
         })
         ConnectionStateHolder.addListener(stateListener)
+        dev.caraalink.relay.RelayStateHolder.addListener(relayListener)
         val filter = IntentFilter(UsbManager.ACTION_USB_ACCESSORY_DETACHED)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             registerReceiver(detachReceiver, filter, Context.RECEIVER_NOT_EXPORTED)
@@ -148,6 +159,14 @@ class UsbLinkForegroundService : Service() {
             }
             ACTION_START_WIRELESS_QD -> {
                 beginWirelessQd()
+            }
+            ACTION_START_POCKET_RELAY -> {
+                beginPocketRelay()
+            }
+            ACTION_STOP_POCKET_RELAY -> {
+                Log.i(TAG, "onStartCommand: ACTION_STOP_POCKET_RELAY")
+                stopping = true
+                stopSelfCleanly()
             }
             ACTION_RESTART_AA -> {
                 Log.i(TAG, "onStartCommand: ACTION_RESTART_AA")
@@ -257,6 +276,8 @@ class UsbLinkForegroundService : Service() {
         session?.stop()
         session = null
         ConnectionStateHolder.removeListener(stateListener)
+        dev.caraalink.relay.RelayStateHolder.removeListener(relayListener)
+        dev.caraalink.relay.RelayManager.stopHost()
         detachStopRunnable?.let { handler.removeCallbacks(it) }
         detachStopRunnable = null
         runCatching { unregisterReceiver(detachReceiver) }
@@ -372,6 +393,39 @@ class UsbLinkForegroundService : Service() {
             )
         }
         startWirelessQdSession()
+    }
+
+    private fun beginPocketRelay() {
+        startForegroundWithMic(wireless = false)
+        if (ConnectionStateHolder.snapshot.link == CarLink.CABLE) {
+            wirelessLog.log("start pocket relay ignored: cable session active")
+            if (session == null) stopSelfCleanly()
+            return
+        }
+        stopping = false
+        pocketRelayMode = true
+        wirelessQdMode = false
+        dev.caraalink.aa.HeadUnitAutoStart.carConnected(shizukuServiceToken)
+        acquireWakeLock()
+        val ok = dev.caraalink.relay.RelayManager.startHost(this) {
+            if (!dev.caraalink.aa.AndroidAutoServer.isRunning()) {
+                val started = dev.caraalink.aa.HeadUnitAutoStart.start(this)
+                if (!started && !dev.caraalink.aa.AndroidAutoServer.isRunning()) {
+                    dev.caraalink.aa.AndroidAutoServer.notifyNeedsTap(this)
+                }
+            }
+        }
+        if (!ok) {
+            stopSelfCleanly()
+            return
+        }
+        if (!dev.caraalink.aa.AndroidAutoServer.isRunning() && dev.caraalink.aa.HeadUnitAutoStart.enabled(this)) {
+            Thread({
+                dev.caraalink.aa.HeadUnitAutoStart.start(this)
+            }, "PocketRelay-aa-warm").start()
+        }
+        val manager = getSystemService(NotificationManager::class.java)
+        manager.notify(NOTIFICATION_ID, buildNotification(ConnectionStateHolder.snapshot))
     }
 
     private fun startWirelessQdSession() {
@@ -624,6 +678,8 @@ class UsbLinkForegroundService : Service() {
         qdRearmRunnable?.let { handler.removeCallbacks(it) }
         qdRearmRunnable = null
         wirelessQdMode = false
+        pocketRelayMode = false
+        dev.caraalink.relay.RelayManager.stopHost()
         closeWireless(disconnect = true)
         session?.stop()
         session = null
@@ -686,6 +742,10 @@ class UsbLinkForegroundService : Service() {
         // Drivers see this on every drive, so plain words; the raw error stays in the logs.
         val carName = wirelessTarget?.name ?: snapshot.carName ?: ""
         val statusText = when {
+            pocketRelayMode && dev.caraalink.relay.RelayStateHolder.state.clientConnected ->
+                getString(R.string.fgs_relay_connected)
+            pocketRelayMode ->
+                getString(R.string.fgs_relay_waiting, AppSettings.relayPin(this))
             snapshot.link == CarLink.WIRELESS && wirelessQdMode && snapshot.phase == ConnectionPhase.STREAMING ->
                 getString(R.string.fgs_connected_wireless, carName.ifBlank { "QDLink Wi-Fi" })
             snapshot.link == CarLink.WIRELESS && wirelessQdMode ->
@@ -747,6 +807,8 @@ class UsbLinkForegroundService : Service() {
 
         const val ACTION_START_WIRELESS = "dev.caraalink.service.action.START_WIRELESS"
         const val ACTION_START_WIRELESS_QD = "dev.caraalink.service.action.START_WIRELESS_QD"
+        const val ACTION_START_POCKET_RELAY = "dev.caraalink.service.action.START_POCKET_RELAY"
+        const val ACTION_STOP_POCKET_RELAY = "dev.caraalink.service.action.STOP_POCKET_RELAY"
         const val ACTION_RESTART_AA = "dev.caraalink.service.action.RESTART_AA"
         const val EXTRA_CAR_ADDRESS = "car_address"
         const val EXTRA_CAR_NAME = "car_name"

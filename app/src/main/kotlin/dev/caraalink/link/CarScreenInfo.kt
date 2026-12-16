@@ -19,6 +19,9 @@ object CarScreenInfo {
     val height: Int
         get() = NativeBridge.carScreenHeight()
 
+    val fps: Int
+        get() = NativeBridge.carScreenFps()
+
     fun update(width: Int, height: Int) {
         NativeBridge.carScreenUpdate(width, height)
     }

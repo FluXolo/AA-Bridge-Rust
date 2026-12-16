@@ -9,6 +9,7 @@ import android.os.Looper
 import android.os.SystemClock
 import android.view.Display
 import dev.caraalink.diagnostics.DiagnosticLogger
+import android.view.InputDevice
 import android.view.MotionEvent
 import android.view.Surface
 import android.view.WindowManager
@@ -34,6 +35,7 @@ class CarDisplay(
     @Volatile var screen = CarScreen.STARTING
         private set
     private var touchDownAt = 0L
+    private val activePointers = LinkedHashMap<Int, Pair<Float, Float>>()
 
     /** Point the car display at a (new) encoder surface of [w]x[h]. */
     fun attach(surface: Surface, w: Int, h: Int) = main.post {
@@ -115,8 +117,80 @@ class CarDisplay(
     fun touch(action: Int, x: Float, y: Float) = main.post {
         val view = presentation?.window?.decorView ?: return@post
         val now = SystemClock.uptimeMillis()
-        if (action == MotionEvent.ACTION_DOWN) touchDownAt = now
+        if (action == MotionEvent.ACTION_DOWN) {
+            activePointers.clear()
+            touchDownAt = now
+        }
         val ev = MotionEvent.obtain(touchDownAt, now, action, x, y, 0)
+        view.dispatchTouchEvent(ev)
+        ev.recycle()
+    }
+
+    /** Multi-touch car events (e.g. pinch-to-zoom) in car-display pixels. */
+    fun multiTouch(ids: IntArray, actions: IntArray, xs: FloatArray, ys: FloatArray) = main.post {
+        val view = presentation?.window?.decorView ?: return@post
+        if (ids.isEmpty()) return@post
+        val now = SystemClock.uptimeMillis()
+        val n = minOf(ids.size, actions.size, xs.size, ys.size)
+        for (i in 0 until n) {
+            val id = ids[i]
+            val act = actions[i]
+            val px = xs[i]
+            val py = ys[i]
+            when (act) {
+                MotionEvent.ACTION_DOWN -> {
+                    val wasEmpty = activePointers.isEmpty()
+                    if (wasEmpty) touchDownAt = now
+                    activePointers[id] = px to py
+                    val masked = if (wasEmpty) {
+                        MotionEvent.ACTION_DOWN
+                    } else {
+                        val idx = activePointers.keys.indexOf(id).coerceAtLeast(0)
+                        MotionEvent.ACTION_POINTER_DOWN or (idx shl MotionEvent.ACTION_POINTER_INDEX_SHIFT)
+                    }
+                    dispatchActivePointers(view, now, masked)
+                }
+                MotionEvent.ACTION_UP -> {
+                    if (!activePointers.containsKey(id)) activePointers[id] = px to py
+                    val idx = activePointers.keys.indexOf(id).coerceAtLeast(0)
+                    val masked = if (activePointers.size <= 1) {
+                        MotionEvent.ACTION_UP
+                    } else {
+                        MotionEvent.ACTION_POINTER_UP or (idx shl MotionEvent.ACTION_POINTER_INDEX_SHIFT)
+                    }
+                    dispatchActivePointers(view, now, masked)
+                    activePointers.remove(id)
+                }
+                else -> {
+                    if (activePointers.isEmpty()) touchDownAt = now
+                    activePointers[id] = px to py
+                    if (i == n - 1) {
+                        dispatchActivePointers(view, now, MotionEvent.ACTION_MOVE)
+                    }
+                }
+            }
+        }
+    }
+
+    private fun dispatchActivePointers(view: android.view.View, now: Long, action: Int) {
+        val count = activePointers.size
+        if (count == 0) return
+        val props = Array(count) { MotionEvent.PointerProperties() }
+        val coords = Array(count) { MotionEvent.PointerCoords() }
+        var idx = 0
+        for ((id, xy) in activePointers) {
+            props[idx].id = id
+            props[idx].toolType = MotionEvent.TOOL_TYPE_FINGER
+            coords[idx].x = xy.first
+            coords[idx].y = xy.second
+            coords[idx].pressure = 1f
+            coords[idx].size = 1f
+            idx++
+        }
+        val ev = MotionEvent.obtain(
+            touchDownAt, now, action, count, props, coords,
+            0, 0, 1f, 1f, 0, 0, InputDevice.SOURCE_TOUCHSCREEN, 0,
+        )
         view.dispatchTouchEvent(ev)
         ev.recycle()
     }

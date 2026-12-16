@@ -56,6 +56,8 @@ object AaServiceDiscovery {
             AppSettings.CarOrientation.LANDSCAPE -> false
             AppSettings.CarOrientation.AUTO -> JSONObject.NULL
         }
+        val prefFps = AppSettings.frameRate(context)
+        val effectiveFps = if (prefFps > 0) prefFps else CarScreenInfo.fps.takeIf { it > 0 } ?: 30
         val input = JSONObject().apply {
             put("preview", preview)
             put("customWidth", customWh?.first ?: JSONObject.NULL)
@@ -65,7 +67,7 @@ object AaServiceDiscovery {
             put("carWidth", CarScreenInfo.width)
             put("carHeight", CarScreenInfo.height)
             put("downscale720p", AppSettings.videoDownscale720p(context))
-            put("frameRateHz", AppSettings.frameRate(context))
+            put("frameRateHz", effectiveFps)
             put("dpiAuto", AppSettings.videoDpiAuto(context))
             put("dpiManual", AppSettings.manualVideoDpi(context))
             put("autoCrop", AppSettings.aaAutoCrop(context))

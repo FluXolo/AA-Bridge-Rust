@@ -19,6 +19,7 @@ object AppSettings {
     enum class AaFillMode { FIT, FILL }
     enum class NightModePref { AUTO_SOLAR, FOLLOW_PHONE, ALWAYS_DARK, ALWAYS_LIGHT }
     enum class WirelessMode { QDLINK_WIFI, CARBITLINK_P2P }
+    enum class DeviceRole { NORMAL, POCKET_PHONE, CAR_DONGLE }
 
     private fun prefs(context: Context) =
         PreferenceManager.getDefaultSharedPreferences(context)
@@ -77,7 +78,9 @@ object AppSettings {
         }
 
     fun frameRate(context: Context): Int =
-        prefs(context).getString("video_frame_rate", "60")?.toIntOrNull() ?: 60
+        prefs(context).getString("video_frame_rate", "0")?.toIntOrNull() ?: 0
+    fun setFrameRate(context: Context, fps: Int) =
+        prefs(context).edit().putString("video_frame_rate", fps.toString()).apply()
 
     fun videoBitrateKbps(context: Context): Int =
         prefs(context).getString("video_bitrate_kbps", "8000")?.toIntOrNull() ?: 8000
@@ -236,12 +239,78 @@ object AppSettings {
         prefs(context).edit().putBoolean("show_home_live_stats", value).apply()
 
     fun wirelessMode(context: Context): WirelessMode =
-        when (prefs(context).getString("wireless_mode", "qdlink_wifi")) {
-            "carbitlink_p2p" -> WirelessMode.CARBITLINK_P2P
-            else -> WirelessMode.QDLINK_WIFI
+        when (prefs(context).getString("wireless_mode", "carbitlink_p2p")) {
+            "qdlink_wifi" -> WirelessMode.QDLINK_WIFI
+            else -> WirelessMode.CARBITLINK_P2P
         }
     fun setWirelessMode(context: Context, mode: WirelessMode) {
-        val v = if (mode == WirelessMode.CARBITLINK_P2P) "carbitlink_p2p" else "qdlink_wifi"
+        val v = if (mode == WirelessMode.QDLINK_WIFI) "qdlink_wifi" else "carbitlink_p2p"
         prefs(context).edit().putString("wireless_mode", v).apply()
+    }
+
+    fun deviceRole(context: Context): DeviceRole =
+        when (prefs(context).getString("device_role", "normal")) {
+            "pocket_phone" -> DeviceRole.POCKET_PHONE
+            "car_dongle" -> DeviceRole.CAR_DONGLE
+            else -> DeviceRole.NORMAL
+        }
+    fun setDeviceRole(context: Context, role: DeviceRole) {
+        val v = when (role) {
+            DeviceRole.NORMAL -> "normal"
+            DeviceRole.POCKET_PHONE -> "pocket_phone"
+            DeviceRole.CAR_DONGLE -> "car_dongle"
+        }
+        prefs(context).edit().putString("device_role", v).apply()
+    }
+
+    fun relayPin(context: Context): String {
+        val p = prefs(context)
+        val existing = p.getString("relay_pin", null)?.trim()
+        if (!existing.isNullOrEmpty()) return existing
+        val generated = (1000..9999).random().toString()
+        p.edit().putString("relay_pin", generated).apply()
+        return generated
+    }
+    fun setRelayPin(context: Context, pin: String) =
+        prefs(context).edit().putString("relay_pin", pin.trim()).apply()
+    fun regenerateRelayPin(context: Context): String {
+        val generated = (1000..9999).random().toString()
+        setRelayPin(context, generated)
+        return generated
+    }
+
+    fun relaySavedHostIp(context: Context): String? =
+        prefs(context).getString("relay_saved_host_ip", null)?.takeIf { it.isNotBlank() }
+    fun setRelaySavedHostIp(context: Context, ip: String?) =
+        prefs(context).edit().putString("relay_saved_host_ip", ip).apply()
+
+    fun videoPassthrough(context: Context): Boolean =
+        prefs(context).getBoolean("video_passthrough", false)
+    fun setVideoPassthrough(context: Context, value: Boolean) =
+        prefs(context).edit().putBoolean("video_passthrough", value).apply()
+
+    fun shizukuStopDelaySec(context: Context): Int =
+        prefs(context).getString("shizuku_stop_delay_sec", "5")?.toIntOrNull() ?: 5
+    fun setShizukuStopDelaySec(context: Context, sec: Int) =
+        prefs(context).edit().putString("shizuku_stop_delay_sec", sec.toString()).apply()
+
+    fun resetAdvancedToDefaults(context: Context) {
+        prefs(context).edit()
+            .putBoolean("video_passthrough", false)
+            .putString("video_frame_rate", "0")
+            .putString("video_bitrate_kbps", "8000")
+            .putBoolean("adaptive_bitrate", true)
+            .putBoolean("h264_high_profile", false)
+            .putBoolean("video_downscale_720p", false)
+            .putString("video_resolution_mode", "auto")
+            .putBoolean("video_dpi_auto", true)
+            .putString("aa_fill_mode", "fit")
+            .putBoolean("aa_auto_crop", true)
+            .putString("car_orientation", "auto")
+            .putBoolean("auto_apply_car_profile", true)
+            .putString("wireless_mode", "carbitlink_p2p")
+            .putBoolean("debug_verbose_logging", false)
+            .putBoolean("debug_overlay", false)
+            .apply()
     }
 }

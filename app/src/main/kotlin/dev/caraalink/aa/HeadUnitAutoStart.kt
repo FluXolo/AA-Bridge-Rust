@@ -219,9 +219,16 @@ object HeadUnitAutoStart {
         val app = context.applicationContext
         if (sessions.isEmpty()) main.post { clearUnlockWait(app) }
         if (!wasOpen || !stopServer || !enabled(app) || sessions.isNotEmpty()) return
+        val delaySec = AppSettings.shizukuStopDelaySec(app)
+        if (delaySec < 0) {
+            DiagnosticLogger(app, "hu-autostart").log("carGone: keeping AA server running (delay=never)")
+            return
+        }
+        val delayMs = delaySec * 1_000L
         runCatching {
             app.getSystemService(PowerManager::class.java)
-                .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "rustaabridge:hu-autostop").acquire(STOP_DELAY_MS + 10_000L)
+                .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "rustaabridge:hu-autostop")
+                .acquire(minOf(delayMs + 10_000L, 70_000L))
         }
         val stop = Runnable {
             pendingStop = null
@@ -229,7 +236,7 @@ object HeadUnitAutoStart {
         }
         cancelStop()
         pendingStop = stop
-        main.postDelayed(stop, STOP_DELAY_MS)
+        main.postDelayed(stop, delayMs)
     }
 
     private fun cancelStop() {

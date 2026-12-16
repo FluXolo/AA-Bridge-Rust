@@ -181,7 +181,7 @@ private fun stopLink(context: Context) {
 }
 
 @Composable
-fun HomeScreen(onOpenSettings: () -> Unit, onOpenNearby: () -> Unit) {
+fun HomeScreen(onOpenSettings: () -> Unit, onOpenNearby: () -> Unit, onOpenRelay: () -> Unit) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val serverRunning = rememberServerRunning()
@@ -193,6 +193,8 @@ fun HomeScreen(onOpenSettings: () -> Unit, onOpenNearby: () -> Unit) {
     val carName = connection.carName ?: searchName ?: stringResource(R.string.state_connected)
     val alert = state == HomeState.NEEDS_TAP || state == HomeState.NOT_FOUND || state == HomeState.WIFI_OFF
 
+    var deviceRole by remember { mutableStateOf(AppSettings.deviceRole(context)) }
+    var relayState by remember { mutableStateOf(dev.caraalink.relay.RelayStateHolder.state) }
     var shizukuTick by remember { mutableIntStateOf(0) }
     var ignoringBattery by remember { mutableStateOf(true) }
     var liveStats by remember { mutableStateOf("") }
@@ -203,6 +205,7 @@ fun HomeScreen(onOpenSettings: () -> Unit, onOpenNearby: () -> Unit) {
         val observer = LifecycleEventObserver { _, ev ->
             if (ev == Lifecycle.Event.ON_RESUME) {
                 shizukuTick++
+                deviceRole = AppSettings.deviceRole(context)
                 val pm = context.getSystemService(PowerManager::class.java)
                 ignoringBattery = pm?.isIgnoringBatteryOptimizations(context.packageName) ?: true
             }
@@ -210,9 +213,12 @@ fun HomeScreen(onOpenSettings: () -> Unit, onOpenNearby: () -> Unit) {
         lifecycleOwner.lifecycle.addObserver(observer)
         val permListener = Shizuku.OnRequestPermissionResultListener { _, _ -> shizukuTick++ }
         runCatching { Shizuku.addRequestPermissionResultListener(permListener) }
+        val relayListener: (dev.caraalink.relay.RelayUiState) -> Unit = { relayState = it }
+        dev.caraalink.relay.RelayStateHolder.addListener(relayListener)
         onDispose {
             lifecycleOwner.lifecycle.removeObserver(observer)
             runCatching { Shizuku.removeRequestPermissionResultListener(permListener) }
+            dev.caraalink.relay.RelayStateHolder.removeListener(relayListener)
         }
     }
     LaunchedEffect(showStats) {
@@ -240,31 +246,33 @@ fun HomeScreen(onOpenSettings: () -> Unit, onOpenNearby: () -> Unit) {
             .systemBarsPadding(),
     ) {
         DashTopBar(onOpenSettings)
-        ShizukuStatusCard(
-            status = shizukuStatus,
-            onClick = {
-                when (shizukuStatus) {
-                    HeadUnitAutoStart.Status.OFF -> {
-                        AppSettings.setShizukuAutoStart(context, true)
-                        HeadUnitAutoStart.requestPermission()
-                        shizukuTick++
+        if (deviceRole != AppSettings.DeviceRole.CAR_DONGLE) {
+            ShizukuStatusCard(
+                status = shizukuStatus,
+                onClick = {
+                    when (shizukuStatus) {
+                        HeadUnitAutoStart.Status.OFF -> {
+                            AppSettings.setShizukuAutoStart(context, true)
+                            HeadUnitAutoStart.requestPermission()
+                            shizukuTick++
+                        }
+                        HeadUnitAutoStart.Status.NEEDS_PERMISSION -> {
+                            HeadUnitAutoStart.requestPermission()
+                            shizukuTick++
+                        }
+                        HeadUnitAutoStart.Status.SHIZUKU_NOT_RUNNING,
+                        HeadUnitAutoStart.Status.SHIZUKU_TOO_OLD -> {
+                            context.packageManager.getLaunchIntentForPackage("moe.shizuku.privileged.api")?.let {
+                                context.startActivity(it.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                            } ?: onOpenSettings()
+                        }
+                        HeadUnitAutoStart.Status.READY,
+                        HeadUnitAutoStart.Status.NO_ANDROID_AUTO -> onOpenSettings()
                     }
-                    HeadUnitAutoStart.Status.NEEDS_PERMISSION -> {
-                        HeadUnitAutoStart.requestPermission()
-                        shizukuTick++
-                    }
-                    HeadUnitAutoStart.Status.SHIZUKU_NOT_RUNNING,
-                    HeadUnitAutoStart.Status.SHIZUKU_TOO_OLD -> {
-                        context.packageManager.getLaunchIntentForPackage("moe.shizuku.privileged.api")?.let {
-                            context.startActivity(it.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
-                        } ?: onOpenSettings()
-                    }
-                    HeadUnitAutoStart.Status.READY,
-                    HeadUnitAutoStart.Status.NO_ANDROID_AUTO -> onOpenSettings()
-                }
-            },
-            modifier = Modifier.padding(horizontal = 20.dp, vertical = 4.dp),
-        )
+                },
+                modifier = Modifier.padding(horizontal = 20.dp, vertical = 4.dp),
+            )
+        }
         AnimatedVisibility(visible = !ignoringBattery) {
             BatteryGuardCard(
                 onClick = { openBatteryOptimizationSettings(context) },
@@ -278,37 +286,51 @@ fun HomeScreen(onOpenSettings: () -> Unit, onOpenNearby: () -> Unit) {
             Spacer(Modifier.height(14.dp))
             val car = painterResource(R.drawable.ic_car)
             val warning = rememberVectorPainter(Icons.Rounded.Warning)
-            when (state) {
-                HomeState.READY -> StatusRing(RingMode.IDLE, car, stringResource(R.string.ring_ready))
-                HomeState.SEARCHING -> StatusRing(RingMode.SPIN, car, stringResource(R.string.ring_searching))
-                HomeState.CONNECTING -> StatusRing(RingMode.SPIN, car, stringResource(R.string.ring_connecting))
-                HomeState.CONNECTED -> StatusRing(RingMode.FULL, car, stringResource(R.string.ring_connected))
-                HomeState.NEEDS_TAP -> StatusRing(RingMode.ALERT, painterResource(R.drawable.ic_touch_app), stringResource(R.string.ring_needs_tap))
-                HomeState.NOT_FOUND -> StatusRing(RingMode.ALERT, warning, stringResource(R.string.ring_not_found))
-                HomeState.WIFI_OFF -> StatusRing(RingMode.ALERT, warning, stringResource(R.string.ring_wifi_off))
+            val pocketHostActive = deviceRole == AppSettings.DeviceRole.POCKET_PHONE && relayState.hostRunning && state == HomeState.READY
+            when {
+                pocketHostActive && relayState.clientConnected -> StatusRing(RingMode.FULL, car, stringResource(R.string.ring_connected))
+                pocketHostActive -> StatusRing(RingMode.SPIN, car, stringResource(R.string.ring_searching))
+                state == HomeState.READY -> StatusRing(RingMode.IDLE, car, stringResource(R.string.ring_ready))
+                state == HomeState.SEARCHING -> StatusRing(RingMode.SPIN, car, stringResource(R.string.ring_searching))
+                state == HomeState.CONNECTING -> StatusRing(RingMode.SPIN, car, stringResource(R.string.ring_connecting))
+                state == HomeState.CONNECTED -> StatusRing(RingMode.FULL, car, stringResource(R.string.ring_connected))
+                state == HomeState.NEEDS_TAP -> StatusRing(RingMode.ALERT, painterResource(R.drawable.ic_touch_app), stringResource(R.string.ring_needs_tap))
+                state == HomeState.NOT_FOUND -> StatusRing(RingMode.ALERT, warning, stringResource(R.string.ring_not_found))
+                state == HomeState.WIFI_OFF -> StatusRing(RingMode.ALERT, warning, stringResource(R.string.ring_wifi_off))
             }
             Spacer(Modifier.height(18.dp))
-            val title = when (state) {
-                HomeState.READY -> stringResource(R.string.home_ready_title)
-                HomeState.NEEDS_TAP -> stringResource(R.string.home_needs_tap_title)
-                HomeState.CONNECTED -> carName
-                HomeState.SEARCHING -> if (isQdWifi) stringResource(R.string.home_qd_wifi_searching_title) else (searchName ?: stringResource(R.string.nearby_your_car))
-                HomeState.CONNECTING -> searchName ?: stringResource(R.string.home_connecting_title)
-                HomeState.NOT_FOUND -> if (connection.wireless == WirelessPhase.FAILED) {
+            val pin = AppSettings.relayPin(context)
+            val title = when {
+                pocketHostActive && relayState.clientConnected -> stringResource(R.string.home_pocket_connected_title)
+                pocketHostActive -> stringResource(R.string.home_pocket_waiting_title, pin)
+                state == HomeState.READY && deviceRole == AppSettings.DeviceRole.POCKET_PHONE -> stringResource(R.string.role_pocket_title)
+                state == HomeState.READY && deviceRole == AppSettings.DeviceRole.CAR_DONGLE -> stringResource(R.string.role_dongle_title)
+                state == HomeState.READY -> stringResource(R.string.home_ready_title)
+                state == HomeState.NEEDS_TAP -> stringResource(R.string.home_needs_tap_title)
+                state == HomeState.CONNECTED -> carName
+                state == HomeState.SEARCHING -> if (isQdWifi) stringResource(R.string.home_qd_wifi_searching_title) else (searchName ?: stringResource(R.string.nearby_your_car))
+                state == HomeState.CONNECTING -> searchName ?: stringResource(R.string.home_connecting_title)
+                state == HomeState.NOT_FOUND -> if (connection.wireless == WirelessPhase.FAILED) {
                     stringResource(R.string.home_failed_title, searchName ?: "")
                 } else {
                     stringResource(R.string.home_not_found_title)
                 }
-                HomeState.WIFI_OFF -> stringResource(R.string.home_wifi_off_title)
+                state == HomeState.WIFI_OFF -> stringResource(R.string.home_wifi_off_title)
+                else -> stringResource(R.string.home_ready_title)
             }
-            val body = when (state) {
-                HomeState.READY -> R.string.home_ready_body
-                HomeState.NEEDS_TAP -> R.string.home_needs_tap_body
-                HomeState.CONNECTED -> R.string.home_connected_body
-                HomeState.SEARCHING -> if (isQdWifi) R.string.home_qd_wifi_searching_body else R.string.home_searching_body
-                HomeState.CONNECTING -> R.string.home_connecting_body
-                HomeState.NOT_FOUND -> R.string.home_not_found_body
-                HomeState.WIFI_OFF -> R.string.home_wifi_off_body
+            val body = when {
+                pocketHostActive && relayState.clientConnected -> stringResource(R.string.relay_status_connected, relayState.connectedPeer ?: "")
+                pocketHostActive -> stringResource(R.string.home_pocket_waiting_body)
+                state == HomeState.READY && deviceRole == AppSettings.DeviceRole.POCKET_PHONE -> stringResource(R.string.home_pocket_idle_body, pin)
+                state == HomeState.READY && deviceRole == AppSettings.DeviceRole.CAR_DONGLE -> stringResource(R.string.home_dongle_idle_body, pin)
+                state == HomeState.READY -> stringResource(R.string.home_ready_body)
+                state == HomeState.NEEDS_TAP -> stringResource(R.string.home_needs_tap_body)
+                state == HomeState.CONNECTED -> stringResource(R.string.home_connected_body)
+                state == HomeState.SEARCHING -> stringResource(if (isQdWifi) R.string.home_qd_wifi_searching_body else R.string.home_searching_body)
+                state == HomeState.CONNECTING -> stringResource(R.string.home_connecting_body)
+                state == HomeState.NOT_FOUND -> stringResource(R.string.home_not_found_body)
+                state == HomeState.WIFI_OFF -> stringResource(R.string.home_wifi_off_body)
+                else -> stringResource(R.string.home_ready_body)
             }
             AnimatedContent(
                 targetState = title to body,
@@ -322,7 +344,7 @@ fun HomeScreen(onOpenSettings: () -> Unit, onOpenNearby: () -> Unit) {
                         Text(t, style = MaterialTheme.typography.headlineMedium, color = Dash.Text, textAlign = TextAlign.Center)
                     }
                     Spacer(Modifier.height(6.dp))
-                    Text(stringResource(b), style = MaterialTheme.typography.bodyLarge, color = Dash.Muted, textAlign = TextAlign.Center)
+                    Text(b, style = MaterialTheme.typography.bodyLarge, color = Dash.Muted, textAlign = TextAlign.Center)
                 }
             }
             AnimatedVisibility(visible = showStats && liveStats.isNotBlank()) {
@@ -364,10 +386,10 @@ fun HomeScreen(onOpenSettings: () -> Unit, onOpenNearby: () -> Unit) {
                 Telltale(painterResource(R.drawable.ic_car), stringResource(R.string.tile_car), if (carConnected) Lamp.ON else Lamp.OFF)
             }
             Spacer(Modifier.height(14.dp))
-            HomeActions(state, connection, onOpenNearby)
+            HomeActions(state, connection, deviceRole, relayState, onOpenNearby, onOpenRelay)
         }
         DashBottomBar(
-            onOpenWireless = onOpenNearby,
+            onOpenWireless = onOpenRelay,
             onOpenSettings = onOpenSettings,
             onShareLogs = {
                 scope.launch {
@@ -458,17 +480,34 @@ private fun BatteryGuardCard(onClick: () -> Unit, modifier: Modifier = Modifier)
 
 /** The main and secondary actions; each state offers its own next step. */
 @Composable
-private fun HomeActions(state: HomeState, connection: ConnectionSnapshot, onOpenNearby: () -> Unit) {
+private fun HomeActions(
+    state: HomeState,
+    connection: ConnectionSnapshot,
+    deviceRole: AppSettings.DeviceRole,
+    relayState: dev.caraalink.relay.RelayUiState,
+    onOpenNearby: () -> Unit,
+    onOpenRelay: () -> Unit,
+) {
     val context = LocalContext.current
     val isQdWifi = connection.wirelessProtocol?.startsWith("QDLink") == true
     when (state) {
-        HomeState.READY -> {
-            if (AppSettings.wirelessMode(context) == AppSettings.WirelessMode.QDLINK_WIFI) {
-                GlowButton(stringResource(R.string.home_start_qd_wifi), { startWirelessQd(context) })
-                Spacer(Modifier.height(4.dp))
-                DashLink(stringResource(R.string.home_connect_wireless), onOpenNearby)
-            } else {
-                GlowButton(stringResource(R.string.home_connect_wireless), onOpenNearby)
+        HomeState.READY -> when (deviceRole) {
+            AppSettings.DeviceRole.POCKET_PHONE -> {
+                if (relayState.hostRunning) {
+                    AmberButton(stringResource(R.string.relay_stop_host), { stopPocketRelayService(context) })
+                    Spacer(Modifier.height(4.dp))
+                    DashLink(stringResource(R.string.home_open_hotspot)) { openHotspotSettings(context) }
+                } else {
+                    GlowButton(stringResource(R.string.relay_start_host), { startPocketRelayService(context) })
+                    Spacer(Modifier.height(4.dp))
+                    DashLink(stringResource(R.string.home_open_relay_setup), onOpenRelay)
+                }
+            }
+            AppSettings.DeviceRole.CAR_DONGLE -> {
+                GlowButton(stringResource(R.string.home_open_relay_setup), onOpenRelay)
+            }
+            AppSettings.DeviceRole.NORMAL -> {
+                GlowButton(stringResource(R.string.home_open_relay_setup), onOpenRelay)
             }
         }
         HomeState.SEARCHING, HomeState.CONNECTING -> {

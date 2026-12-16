@@ -74,7 +74,6 @@ import dev.caraalink.aa.AaSessionProbe
 import dev.caraalink.aa.HeadUnitAutoStart
 import dev.caraalink.aa.NightMode
 import dev.caraalink.settings.AppSettings
-import dev.caraalink.settings.SettingsActivity
 import dev.caraalink.ui.theme.Dash
 import dev.caraalink.update.UpdateChecker
 import rikka.shizuku.Shizuku
@@ -95,17 +94,21 @@ fun SubScreen(title: String, onBack: () -> Unit, content: @Composable ColumnScop
 }
 
 @Composable
-fun SettingsScreen(onBack: () -> Unit, onHelp: () -> Unit, onAbout: () -> Unit) {
+fun SettingsScreen(
+    onBack: () -> Unit,
+    onHelp: () -> Unit,
+    onAbout: () -> Unit,
+    onOpenRelay: () -> Unit,
+    onOpenAdvanced: () -> Unit,
+) {
     val context = LocalContext.current
     var shizukuEnabled by remember { mutableStateOf(AppSettings.shizukuAutoStart(context)) }
+    var shizukuDelaySec by remember { mutableIntStateOf(AppSettings.shizukuStopDelaySec(context)) }
     var bypassDriving by remember { mutableStateOf(AppSettings.bypassDrivingLock(context)) }
     var nightModePref by remember { mutableStateOf(AppSettings.nightModePref(context)) }
-    var adaptiveBitrate by remember { mutableStateOf(AppSettings.adaptiveBitrate(context)) }
-    var h264High by remember { mutableStateOf(AppSettings.h264HighProfile(context)) }
-    var wirelessMode by remember { mutableStateOf(AppSettings.wirelessMode(context)) }
+    var deviceRole by remember { mutableStateOf(AppSettings.deviceRole(context)) }
     var btAuto by remember { mutableStateOf(AppSettings.btAutoConnectEnabled(context)) }
     var btName by remember { mutableStateOf(AppSettings.btAutoConnectName(context)) }
-    var autoProfile by remember { mutableStateOf(AppSettings.autoApplyCarProfile(context)) }
     var liveStats by remember { mutableStateOf(AppSettings.showHomeLiveStats(context)) }
     var autoMinimize by remember { mutableStateOf(AppSettings.autoMinimizeOnStream(context)) }
     var startupMsg by remember { mutableStateOf(AppSettings.carStartupMessage(context)) }
@@ -144,6 +147,10 @@ fun SettingsScreen(onBack: () -> Unit, onHelp: () -> Unit, onAbout: () -> Unit) 
         val observer = LifecycleEventObserver { _, ev ->
             if (ev == Lifecycle.Event.ON_RESUME) {
                 statusTick++
+                deviceRole = AppSettings.deviceRole(context)
+                shizukuDelaySec = AppSettings.shizukuStopDelaySec(context)
+                btAuto = AppSettings.btAutoConnectEnabled(context)
+                btName = AppSettings.btAutoConnectName(context)
                 val pm = context.getSystemService(PowerManager::class.java)
                 ignoringBattery = pm?.isIgnoringBatteryOptimizations(context.packageName) ?: true
             }
@@ -173,15 +180,27 @@ fun SettingsScreen(onBack: () -> Unit, onHelp: () -> Unit, onAbout: () -> Unit) 
         AppSettings.NightModePref.ALWAYS_DARK -> stringResource(R.string.night_mode_dark)
         AppSettings.NightModePref.ALWAYS_LIGHT -> stringResource(R.string.night_mode_light)
     }
-    val wirelessLabel = if (wirelessMode == AppSettings.WirelessMode.QDLINK_WIFI) {
-        stringResource(R.string.wireless_mode_qdlink)
-    } else {
-        stringResource(R.string.wireless_mode_carbitlink)
+    val roleLabel = when (deviceRole) {
+        AppSettings.DeviceRole.NORMAL -> stringResource(R.string.role_normal_title)
+        AppSettings.DeviceRole.POCKET_PHONE -> stringResource(R.string.role_pocket_title)
+        AppSettings.DeviceRole.CAR_DONGLE -> stringResource(R.string.role_dongle_title)
+    }
+    val shizukuDelayLabel = when (shizukuDelaySec) {
+        60 -> stringResource(R.string.shizuku_delay_1m)
+        300 -> stringResource(R.string.shizuku_delay_5m)
+        -1 -> stringResource(R.string.shizuku_delay_never)
+        else -> stringResource(R.string.shizuku_delay_5s)
     }
 
     SubScreen(stringResource(R.string.settings), onBack) {
         WirelessCarRow()
         DashGroup {
+            SettingsRow(
+                icon = painterResource(R.drawable.ic_wifi),
+                label = stringResource(R.string.settings_relay_title),
+                supporting = roleLabel,
+                onClick = onOpenRelay,
+            )
             SettingsSwitchRow(
                 icon = painterResource(R.drawable.ic_car),
                 label = stringResource(R.string.settings_driving_lock_title),
@@ -221,74 +240,8 @@ fun SettingsScreen(onBack: () -> Unit, onHelp: () -> Unit, onAbout: () -> Unit) 
                     .setNegativeButton(R.string.cancel, null)
                     .show()
             }
-            SettingsSwitchRow(
-                icon = painterResource(R.drawable.ic_wifi),
-                label = stringResource(R.string.settings_adaptive_bitrate_title),
-                supporting = stringResource(R.string.settings_adaptive_bitrate_summary),
-                checked = adaptiveBitrate,
-                onCheckedChange = { on ->
-                    AppSettings.setAdaptiveBitrate(context, on)
-                    adaptiveBitrate = on
-                },
-                onRowClick = {
-                    val next = !adaptiveBitrate
-                    AppSettings.setAdaptiveBitrate(context, next)
-                    adaptiveBitrate = next
-                },
-            )
-            SettingsSwitchRow(
-                icon = painterResource(R.drawable.ic_devices),
-                label = stringResource(R.string.settings_h264_high_title),
-                supporting = stringResource(R.string.settings_h264_high_summary),
-                checked = h264High,
-                onCheckedChange = { on ->
-                    AppSettings.setH264HighProfile(context, on)
-                    h264High = on
-                },
-                onRowClick = {
-                    val next = !h264High
-                    AppSettings.setH264HighProfile(context, next)
-                    h264High = next
-                },
-            )
-            SettingsSwitchRow(
-                icon = painterResource(R.drawable.ic_car),
-                label = stringResource(R.string.settings_auto_profile_title),
-                supporting = stringResource(R.string.settings_auto_profile_summary),
-                checked = autoProfile,
-                onCheckedChange = { on ->
-                    AppSettings.setAutoApplyCarProfile(context, on)
-                    autoProfile = on
-                },
-                onRowClick = {
-                    val next = !autoProfile
-                    AppSettings.setAutoApplyCarProfile(context, next)
-                    autoProfile = next
-                },
-            )
         }
         DashGroup {
-            SettingsRow(
-                icon = painterResource(R.drawable.ic_wifi),
-                label = stringResource(R.string.settings_wireless_mode_title),
-                supporting = wirelessLabel,
-            ) {
-                val modes = AppSettings.WirelessMode.entries
-                val labels = arrayOf(
-                    context.getString(R.string.wireless_mode_qdlink),
-                    context.getString(R.string.wireless_mode_carbitlink),
-                )
-                AlertDialog.Builder(context)
-                    .setTitle(R.string.settings_wireless_mode_title)
-                    .setSingleChoiceItems(labels, modes.indexOf(wirelessMode)) { d, which ->
-                        val picked = modes[which]
-                        AppSettings.setWirelessMode(context, picked)
-                        wirelessMode = picked
-                        d.dismiss()
-                    }
-                    .setNegativeButton(R.string.cancel, null)
-                    .show()
-            }
             SettingsSwitchRow(
                 icon = painterResource(R.drawable.ic_devices),
                 label = stringResource(R.string.settings_bt_auto_title),
@@ -332,6 +285,31 @@ fun SettingsScreen(onBack: () -> Unit, onHelp: () -> Unit, onAbout: () -> Unit) 
                     }
                 },
             )
+            if (shizukuEnabled) {
+                SettingsRow(
+                    icon = painterResource(R.drawable.ic_server),
+                    label = stringResource(R.string.settings_shizuku_delay_title),
+                    supporting = shizukuDelayLabel,
+                ) {
+                    val values = arrayOf(5, 60, 300, -1)
+                    val labels = arrayOf(
+                        context.getString(R.string.shizuku_delay_5s),
+                        context.getString(R.string.shizuku_delay_1m),
+                        context.getString(R.string.shizuku_delay_5m),
+                        context.getString(R.string.shizuku_delay_never),
+                    )
+                    AlertDialog.Builder(context)
+                        .setTitle(R.string.settings_shizuku_delay_title)
+                        .setSingleChoiceItems(labels, values.indexOf(shizukuDelaySec).coerceAtLeast(0)) { d, which ->
+                            val picked = values[which]
+                            AppSettings.setShizukuStopDelaySec(context, picked)
+                            shizukuDelaySec = picked
+                            d.dismiss()
+                        }
+                        .setNegativeButton(R.string.cancel, null)
+                        .show()
+                }
+            }
             SettingsRow(
                 icon = painterResource(R.drawable.ic_server),
                 label = stringResource(R.string.settings_battery_title),
@@ -406,15 +384,24 @@ fun SettingsScreen(onBack: () -> Unit, onHelp: () -> Unit, onAbout: () -> Unit) 
             }
             SettingsRow(painterResource(R.drawable.ic_help), stringResource(R.string.help), onClick = onHelp)
             SettingsRow(rememberVectorPainter(Icons.Rounded.Info), stringResource(R.string.settings_about), onClick = onAbout)
-            SettingsRow(painterResource(R.drawable.ic_tune), stringResource(R.string.settings_advanced)) {
-                context.startActivity(Intent(context, SettingsActivity::class.java))
+            SettingsRow(
+                painterResource(R.drawable.ic_tune),
+                stringResource(R.string.settings_advanced),
+                supporting = stringResource(R.string.settings_advanced_summary),
+            ) {
+                AlertDialog.Builder(context)
+                    .setTitle(R.string.adv_warning_title)
+                    .setMessage(R.string.adv_warning_body)
+                    .setPositiveButton(R.string.adv_warning_continue) { _, _ -> onOpenAdvanced() }
+                    .setNegativeButton(R.string.cancel, null)
+                    .show()
             }
         }
         Byline(Modifier.padding(horizontal = 24.dp, vertical = 16.dp))
     }
 }
 
-private fun pickBluetoothDevice(context: Context, onPicked: (name: String, address: String) -> Unit) {
+internal fun pickBluetoothDevice(context: Context, onPicked: (name: String, address: String) -> Unit) {
     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
         context.checkSelfPermission(Manifest.permission.BLUETOOTH_CONNECT) != PackageManager.PERMISSION_GRANTED
     ) {
@@ -471,7 +458,7 @@ private fun WirelessCarRow() {
 
 /** A dashboard tile holding a few rows. */
 @Composable
-private fun DashGroup(content: @Composable ColumnScope.() -> Unit) {
+internal fun DashGroup(content: @Composable ColumnScope.() -> Unit) {
     val shape = RoundedCornerShape(18.dp)
     Column(
         Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp).clip(shape).background(Dash.Tile).border(1.dp, Dash.TileBorder, shape),
@@ -480,7 +467,7 @@ private fun DashGroup(content: @Composable ColumnScope.() -> Unit) {
 }
 
 @Composable
-private fun SettingsRow(icon: Painter, label: String, supporting: String? = null, onClick: () -> Unit) {
+internal fun SettingsRow(icon: Painter, label: String, supporting: String? = null, onClick: () -> Unit) {
     val side = if (LocalLayoutDirection.current == LayoutDirection.Ltr) TextAlign.Left else TextAlign.Right
     val own = TextStyle(textDirection = TextDirection.Content, textAlign = side)
     ListItem(
@@ -493,7 +480,7 @@ private fun SettingsRow(icon: Painter, label: String, supporting: String? = null
 }
 
 @Composable
-private fun SettingsSwitchRow(
+internal fun SettingsSwitchRow(
     icon: Painter,
     label: String,
     supporting: String?,

@@ -44,14 +44,16 @@ class BluetoothAutoConnectReceiver : BroadcastReceiver() {
             return
         }
 
-        val mode = AppSettings.wirelessMode(context)
+        val role = AppSettings.deviceRole(context)
         val logger = DiagnosticLogger(context, "bt-auto")
-        logger.log("BT ACL_CONNECTED matched car $addr -> starting $mode")
+        logger.log("BT ACL_CONNECTED matched car $addr -> role=$role")
 
-        val action = if (mode == AppSettings.WirelessMode.QDLINK_WIFI) {
-            UsbLinkForegroundService.ACTION_START_WIRELESS_QD
-        } else {
-            UsbLinkForegroundService.ACTION_START_WIRELESS
+        val action = when {
+            role == AppSettings.DeviceRole.POCKET_PHONE ->
+                UsbLinkForegroundService.ACTION_START_POCKET_RELAY
+            AppSettings.wirelessMode(context) == AppSettings.WirelessMode.QDLINK_WIFI ->
+                UsbLinkForegroundService.ACTION_START_WIRELESS_QD
+            else -> UsbLinkForegroundService.ACTION_START_WIRELESS
         }
         val svc = Intent(context, UsbLinkForegroundService::class.java).setAction(action)
         runCatching { context.startForegroundService(svc) }

@@ -61,14 +61,12 @@ The app walks you through this the first time:
 
 ## Every drive
 
-- **Wireless (QDLink 2.4 GHz Wi-Fi — Geely Emgrand & Neusoft):**
-  1. Set your phone's hotspot to **2.4 GHz band** (most Geely head units do not see 5 GHz hotspots) and turn it on.
-  2. Connect your car's Wi-Fi to your phone's hotspot, and force-stop the stock QDLink phone app if installed (it occupies UDP port `18463`).
-  3. Tap **Start QDLink 2.4 GHz Wi-Fi** on Home (or enable **Auto-connect on car Bluetooth** in Settings) and open **QDLink** on your car screen.
-- **Wireless (CarbitLink Wi-Fi Direct):** open rustAAbridge, choose **Nearby cars**, and tap your car.
-- **Cable:** plug in. Android Auto opens on the car screen by itself.
-- **Optional Shizuku automation:** enable in **Settings → Auto-start Android Auto (Shizuku)** to start Android Auto's head unit server automatically on connect, stop it on disconnect, and install verified updates from `FluXolo/AA-Bridge-Rust`.
-- **Parked mode, Day/Night, Adaptive Bitrate & Per-Car Naming:** customize everything from the thumb-friendly bottom **Settings** bar.
+- **Spare-Phone Wireless Relay (for USB-only cars like Geely Emgrand Luxury 12.3" in Egypt):**
+  Turn any old Android 10+ spare phone left plugged into your car's USB port into a **Car Dongle** (`Settings / Home → Wireless & Spare Phone`), set your daily phone to **Main Phone (Stays in Pocket)**, match the 4-digit Pairing Code, and stream wireless Android Auto over your phone's hotspot while audio routes to the car via Bluetooth.
+- **Wireless (Built-in Car Wi-Fi — CarbitLink Wi-Fi Direct / QDLink Wi-Fi):** open `Wireless & Spare Phone → My car has built-in Wi-Fi`.
+- **Cable:** plug in. Includes optional **Direct H.264 Passthrough**, **Match-Car FPS sync**, **Multi-Touch pinch-to-zoom**, and instant connect (`0 ms` delay when AA server is already running).
+- **Optional Shizuku automation:** enable in **Settings → Auto-start Android Auto (Shizuku)** with configurable auto-stop delay (`5s` / `1m` / `5m` / `Never`) and signature-verified updates from `FluXolo/AA-Bridge-Rust`.
+- **Simple Everyday UI + Guarded Advanced Settings:** everyday options stay clean on the main Settings screen, with a warning gate and **Reset to defaults** button inside Advanced Settings.
 
 Plugging in the cable while connected wirelessly switches over without restarting Android Auto. Music, navigation voice and calls play through the phone's Bluetooth to the car, so keep the phone paired with the car.
 

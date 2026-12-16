@@ -41,6 +41,8 @@ pub struct AaSessionConfigDto {
     pub retry_delay_ms: u64,
     #[serde(default)]
     pub preview: bool,
+    #[serde(default)]
+    pub relay_pin: Option<String>,
 }
 
 fn default_host() -> String {
@@ -78,6 +80,7 @@ impl From<&AaSessionConfigDto> for AaSessionConfig {
             max_attempts: d.max_attempts,
             retry_delay_ms: d.retry_delay_ms,
             preview: d.preview,
+            relay_pin: d.relay_pin.clone(),
         }
     }
 }
@@ -287,6 +290,20 @@ pub(crate) fn is_loopback_host(host: &str) -> bool {
             .is_ok_and(|ip| ip.is_loopback())
 }
 
+pub(crate) fn is_allowed_aa_host(host: &str, has_relay_pin: bool) -> bool {
+    if is_loopback_host(host) {
+        return true;
+    }
+    if !has_relay_pin {
+        return false;
+    }
+    let trimmed = host.trim();
+    let Ok(std::net::IpAddr::V4(v4)) = trimmed.parse::<std::net::IpAddr>() else {
+        return false;
+    };
+    v4.is_private() || v4.is_link_local()
+}
+
 #[no_mangle]
 pub extern "system" fn Java_dev_caraalink_nativebridge_NativeBridge_aaSessionCreate<'local>(
     mut env: JNIEnv<'local>,
@@ -314,9 +331,13 @@ pub extern "system" fn Java_dev_caraalink_nativebridge_NativeBridge_aaSessionCre
         let cfg = serde_json::from_str::<AaSessionConfigDto>(&raw_cfg)
             .map(|d| AaSessionConfig::from(&d))
             .unwrap_or_default();
-        if !is_loopback_host(&cfg.host) {
+        let has_pin = cfg
+            .relay_pin
+            .as_deref()
+            .is_some_and(|p| !p.trim().is_empty());
+        if !is_allowed_aa_host(&cfg.host, has_pin) {
             error!(
-                "aaSessionCreate: refusing non-loopback AA host '{}'",
+                "aaSessionCreate: refusing disallowed AA host '{}' (has_pin={has_pin})",
                 cfg.host
             );
             return 0;
@@ -449,6 +470,21 @@ pub extern "system" fn Java_dev_caraalink_nativebridge_NativeBridge_aaSessionPus
     catch_or((), || {
         if let Some(session) = get_aa_session(handle) {
             session.push_night_mode(is_night != 0);
+        }
+    });
+}
+
+#[no_mangle]
+pub extern "system" fn Java_dev_caraalink_nativebridge_NativeBridge_aaSessionRequestKeyFrame<
+    'local,
+>(
+    _env: JNIEnv<'local>,
+    _class: JClass<'local>,
+    handle: jlong,
+) {
+    catch_or((), || {
+        if let Some(session) = get_aa_session(handle) {
+            session.request_key_frame();
         }
     });
 }
